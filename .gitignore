@@ -1,0 +1,16 @@
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+tmp/
+output/
+Native/build*/
+Native/.build/
+Native/Vendor/
+Native/*.xcodeproj/xcuserdata/
+*.xcuserstate
+*.pdf
+*.p12
+*.p8
+*.key
+.env*

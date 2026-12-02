@@ -1,0 +1,64 @@
+{
+  "fill": {
+    "automatic-gradient": "srgb:0.78,0.84,0.87,1.0"
+  },
+  "groups": [
+    {
+      "name": "Review",
+      "layers": [
+        {
+          "image-name": "03-Review.svg",
+          "name": "Review"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.05
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.04
+      },
+      "specular": true
+    },
+    {
+      "name": "Lines",
+      "layers": [
+        {
+          "image-name": "02-Lines.svg",
+          "name": "Lines"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.05
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.04
+      },
+      "specular": true
+    },
+    {
+      "name": "Paper",
+      "layers": [
+        {
+          "image-name": "01-Paper.svg",
+          "name": "Paper"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.12
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.12
+      },
+      "specular": true
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}

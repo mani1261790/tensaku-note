@@ -1,0 +1,8 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p tmp/pdfs output/pdf
+for test in Smoke WritingSmoke; do
+  swiftc Native/Sources/ReviewDocument.swift Native/Sources/Writing.swift Native/Sources/A3Exporter.swift "Native/Tests/$test.swift" -o "tmp/$test"
+  "tmp/$test" "$PWD"
+done
