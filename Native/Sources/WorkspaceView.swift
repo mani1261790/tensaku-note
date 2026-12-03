@@ -11,14 +11,36 @@ struct WorkspaceView: View {
     var count: Int { state.rendered?.pdf.pageCount ?? 0 }
     var page: PDFPage? { document.pdf.page(at: state.sourcePageIndex) }
 
-    private func editorPresented(existing: Bool) -> Binding<Bool> {
-        Binding(get: { state.editing && (state.active != nil) == existing },
-                set: { if !$0 { state.editing=false } })
-    }
-
     var body: some View {
         PDFCanvas(state: state)
-            .popover(isPresented: editorPresented(existing:true), attachmentAnchor: .rect(.rect(state.editorAnchor))) {
+            .overlay {
+                GeometryReader { geometry in
+                    if let anchor=state.selectionAnchor, state.selectedBounds != nil, !state.editing,
+                       anchor.intersects(CGRect(origin:.zero,size:geometry.size)) {
+                        Button(action:state.beginComment) {
+                            Label("選択部分にコメントを追加",systemImage:"plus.bubble.fill")
+                                .font(.system(size:20,weight:.medium))
+                                .frame(width:44,height:44)
+                        }
+                        .labelStyle(.iconOnly)
+                        .editorButtonStyle(prominent:true)
+                        .help("選択部分にコメントを追加（⌘⇧M）")
+                        .accessibilityLabel("選択部分にコメントを追加")
+                        .position(x:min(max(anchor.midX,30),geometry.size.width-30),
+                                  y:anchor.maxY+56 < geometry.size.height ? max(30,anchor.maxY+30) : max(30,anchor.minY-30))
+                    }
+                }
+            }
+            .overlay(alignment:.bottom) {
+                if state.selectedBounds == nil && !state.editing {
+                    Text("文字を選択してコメントを追加")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .padding(.horizontal,12).padding(.vertical,7)
+                        .background(.regularMaterial,in:Capsule())
+                        .padding(.bottom,12).allowsHitTesting(false)
+                }
+            }
+            .popover(isPresented: $state.editing, attachmentAnchor: .rect(.rect(state.editorAnchor))) {
                 editor
             }
             #if os(macOS)
@@ -56,12 +78,11 @@ struct WorkspaceView: View {
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button { state.active=nil; state.editing=true } label: {
+                    Button(action:state.beginComment) {
                         Label("コメントを追加",systemImage:"plus.bubble")
                     }
                     .help("コメントを追加（⌘⇧M）")
                     .keyboardShortcut("m",modifiers:[.command,.shift])
-                    .popover(isPresented: editorPresented(existing:false)) { editor }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button(action:savePDF) { Label("添削済PDFを保存",systemImage:"square.and.arrow.down") }
@@ -81,7 +102,7 @@ struct WorkspaceView: View {
     }
 
     private func rotate(clockwise:Bool) {
-        state.selectedBounds=nil; state.selectedWriting = .unknown
+        state.selectedBounds=nil; state.selectionAnchor=nil; state.selectedWriting = .unknown
         state.active=nil
         document.rotate(pageAt:state.sourcePageIndex,clockwise:clockwise)
     }
@@ -108,7 +129,7 @@ struct WorkspaceView: View {
         annotation.color=PlatformColor(color)
         annotation.modificationDate=Date()
         annotation.setValue(placement,forAnnotationKey:ReviewDocument.sideKey)
-        state.editing=false; state.active=nil; state.selectedBounds=nil; state.selectedWriting = .unknown
+        state.editing=false; state.active=nil; state.selectedBounds=nil; state.selectionAnchor=nil; state.selectedWriting = .unknown
         document.changed()
     }
     private func delete() {

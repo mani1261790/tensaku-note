@@ -6,3 +6,5 @@ for test in Smoke WritingSmoke; do
   swiftc Native/Sources/ReviewDocument.swift Native/Sources/Writing.swift Native/Sources/A3Exporter.swift "Native/Tests/$test.swift" -o "tmp/$test"
   "tmp/$test" "$PWD"
 done
+swiftc Native/Sources/ReviewDocument.swift Native/Sources/Writing.swift Native/Sources/A3Exporter.swift Native/Sources/PDFCanvas.swift Native/Tests/SelectionSmoke.swift -o tmp/SelectionSmoke
+tmp/SelectionSmoke

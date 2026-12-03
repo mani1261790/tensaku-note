@@ -6,6 +6,7 @@ final class WorkspaceState: ObservableObject {
     @Published var horizontal = false
     @Published var rightToLeft = false
     @Published var selectedBounds: CGRect?
+    @Published var selectionAnchor: CGRect?
     @Published var selectedWriting:WritingDirection = .unknown
     @Published var active: PDFAnnotation?
     @Published var rendered: A3Exporter.Rendered?
@@ -15,6 +16,13 @@ final class WorkspaceState: ObservableObject {
     weak var pdfView: PDFView?
     weak var source: ReviewDocument?
     var sourcePageIndex: Int { rendered?.sheets[safe: pageIndex]?.sourcePage ?? 0 }
+
+    func beginComment() {
+        active=nil
+        if let selectionAnchor { editorAnchor=selectionAnchor }
+        else if let view=pdfView { editorAnchor=CGRect(x:view.bounds.midX,y:view.bounds.midY,width:1,height:1) }
+        editing=true
+    }
 
     func rebuild(_ document: ReviewDocument) {
         source = document
@@ -30,7 +38,7 @@ final class WorkspaceState: ObservableObject {
     }
     func go(_ index: Int) {
         guard let page = rendered?.pdf.page(at: index) else { return }
-        pageIndex = index; selectedBounds = nil; selectedWriting = .unknown
+        pageIndex = index; selectedBounds = nil; selectionAnchor=nil; selectedWriting = .unknown
         pdfView?.go(to: page)
     }
     func hit(_ note: PDFAnnotation) {
@@ -66,20 +74,55 @@ final class PDFCoordinator: NSObject {
                       let page=view.currentPage, let index=view.document?.index(for:page) else { return }
                 if self.state.pageIndex != index {
                     self.state.selectedBounds=nil
+                    self.state.selectionAnchor=nil
                     self.state.selectedWriting = .unknown
                 }
                 self.state.pageIndex=index
             }
         })
-        tokens.append(NotificationCenter.default.addObserver(forName: .PDFViewSelectionChanged, object: view, queue: .main) { [weak self, weak view] _ in
-            guard let self, let view, let page = view.currentPage,
-                  let index = view.document?.index(for: page), let sheet = self.state.rendered?.sheets[safe: index] else { return }
-            let selected = view.currentSelection?.bounds(for: page).intersection(sheet.target)
-            let original = selected.flatMap { $0.isNull || $0.isEmpty ? nil : $0.applying(sheet.transform.inverted()) }
-            let sourcePage=self.state.source?.pdf.page(at:sheet.sourcePage)
-            let writing=original.flatMap { bounds in sourcePage.map { WritingDirection.infer(page:$0,bounds:bounds) } } ?? .unknown
-            DispatchQueue.main.async { self.state.selectedBounds = original; self.state.selectedWriting=writing }
+        #if os(macOS)
+        view.onAddComment = { [weak self, weak view] in
+            guard let self, let view else { return }
+            self.captureSelection(view)
+            guard self.state.selectedBounds != nil else { return }
+            self.state.beginComment()
+        }
+        tokens.append(NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object:nil, queue:.main) { [weak self, weak view] event in
+            guard let view, let clip=event.object as? NSClipView, clip.isDescendant(of:view) else { return }
+            DispatchQueue.main.async { self?.captureSelection(view) }
         })
+        #endif
+        for name in [Notification.Name.PDFViewSelectionChanged, .PDFViewScaleChanged] {
+            tokens.append(NotificationCenter.default.addObserver(forName:name, object:view, queue:.main) { [weak self, weak view] _ in
+                DispatchQueue.main.async {
+                    guard let view else { return }
+                    self?.captureSelection(view)
+                }
+            })
+        }
+    }
+    func captureSelection(_ view: ReviewPDFView) {
+        guard !state.editing, view.document === state.rendered?.pdf else { return }
+        guard let selection=view.currentSelection, !(selection.string ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+              let page=selection.pages.first,
+              let index=view.document?.index(for:page), let sheet=state.rendered?.sheets[safe:index] else {
+            state.selectedBounds=nil; state.selectionAnchor=nil; state.selectedWriting = .unknown
+            return
+        }
+        let selected=selection.bounds(for:page).intersection(sheet.target)
+        guard !selected.isNull, !selected.isEmpty else {
+            state.selectedBounds=nil; state.selectionAnchor=nil; state.selectedWriting = .unknown
+            return
+        }
+        let original=selected.applying(sheet.transform.inverted())
+        var anchor=view.convert(selected,from:page)
+        #if os(macOS)
+        if !view.isFlipped { anchor.origin.y=view.bounds.height-anchor.maxY }
+        #endif
+        state.pageIndex=index
+        state.selectedBounds=original
+        state.selectionAnchor=anchor
+        state.selectedWriting=state.source?.pdf.page(at:sheet.sourcePage).map { WritingDirection.infer(page:$0,bounds:original) } ?? .unknown
     }
     deinit { tokens.forEach(NotificationCenter.default.removeObserver) }
 }
@@ -87,6 +130,19 @@ final class PDFCoordinator: NSObject {
 #if os(macOS)
 final class ReviewPDFView: PDFView {
     var onHit: ((PDFAnnotation) -> Void)?
+    var onAddComment: (() -> Void)?
+    override func menu(for event:NSEvent) -> NSMenu? {
+        let menu=super.menu(for:event) ?? NSMenu()
+        if !(currentSelection?.string ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+            let item=NSMenuItem(title:"選択部分にコメントを追加",action:#selector(addSelectionComment),keyEquivalent:"")
+            item.target=self
+            item.image=NSImage(systemSymbolName:"plus.bubble",accessibilityDescription:nil)
+            menu.insertItem(.separator(),at:0)
+            menu.insertItem(item,at:0)
+        }
+        return menu
+    }
+    @objc private func addSelectionComment() { onAddComment?() }
     private var down: CGPoint?
     private var monitor: Any?
     func installTap() {
