@@ -1,0 +1,47 @@
+name: iPad
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'Native/**'
+      - 'scripts/check-ipad.sh'
+      - '.github/workflows/ipad.yml'
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select iPad simulator
+        run: |
+          xcodebuild -version
+          xcrun simctl list devices available
+          ipad=$(xcrun simctl list devices available -j | python3 -c '
+          import json,sys
+          devices=json.load(sys.stdin)["devices"]
+          pads=[d for runtime,items in devices.items() if "iOS-26" in runtime for d in items if d["name"].startswith("iPad")]
+          print(next((p for p in pads if "11-inch" in p["name"]),pads[0])["udid"])')
+          echo "IPAD=$ipad" >> "$GITHUB_ENV"
+          xcrun simctl boot "$ipad"
+      - name: Check unsigned device archive
+        run: scripts/check-ipad.sh
+      - name: Test region, point and margin controls
+        run: |
+          xcrun simctl bootstatus "$IPAD" -b
+          xcodebuild -project Native/TensakuNote.xcodeproj -scheme TensakuNotePad \
+            -destination "platform=iOS Simulator,id=$IPAD" -configuration Debug \
+            -parallel-testing-enabled NO -resultBundlePath iPad.xcresult \
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS=IPAD_UI_FIXTURE test -quiet
+      - name: Export test screenshots
+        if: always() && hashFiles('iPad.xcresult/Info.plist') != ''
+        run: xcrun xcresulttool export attachments --path iPad.xcresult --output-path screenshots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: iPad-screenshots
+          path: screenshots/
+          retention-days: 7

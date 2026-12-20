@@ -29,9 +29,7 @@ final class WorkspaceState: ObservableObject {
     func beginComment() {
         guard !editing, !draggingRegion else { return }
         active=nil
-        #if os(macOS)
         guard selectedBounds != nil else { startRegionSelection(); return }
-        #endif
         choosingRegion=false
         if let selectionAnchor {
             editorAnchor=selectionAnchor
@@ -49,6 +47,48 @@ final class WorkspaceState: ObservableObject {
         clearSelection()
         choosingRegion=true
         pdfView?.clearSelection()
+    }
+
+    // The touch overlay and PDFView share local coordinates. Always use the
+    // starting page, even if a drag crosses the gap to the next page.
+    func selectRegion(from start:CGPoint, to end:CGPoint, finished:Bool) {
+        guard choosingRegion, !editing, let view=pdfView,
+              view.document === rendered?.pdf,
+              let page=view.page(for:start,nearest:false),
+              let index=view.document?.index(for:page),
+              let sheet=rendered?.sheets[safe:index] else { return }
+        let a=view.convert(start,to:page)
+        guard sheet.target.contains(a) else { return }
+        let b=view.convert(end,to:page)
+        let point=hypot(end.x-start.x,end.y-start.y)<7
+        let radius=5/max(view.scaleFactor,0.01)
+        let rect=point ? CGRect(x:a.x-radius,y:a.y-radius,width:radius*2,height:radius*2)
+            : CGRect(x:min(a.x,b.x),y:min(a.y,b.y),width:max(0.1,abs(a.x-b.x)),height:max(0.1,abs(a.y-b.y)))
+        draggingRegion = !finished
+        captureRegion(view,page:page,rect:rect,kind:point ? .point : .area)
+        if finished && selectedBounds != nil { beginComment() }
+    }
+
+    func captureRegion(_ view:PDFView,page:PDFPage,rect:CGRect,kind:CommentAnchorKind) {
+        guard !editing, view.document === rendered?.pdf,
+              let index=view.document?.index(for:page),let sheet=rendered?.sheets[safe:index] else { return }
+        let clipped=rect.intersection(sheet.target)
+        guard !clipped.isNull, clipped.width>0, clipped.height>0 else { return }
+        pageIndex=index
+        selectedKind=kind
+        selectedBounds=clipped.applying(sheet.transform.inverted())
+        selectedWriting = .horizontalLTR
+        refreshRegionAnchor(view)
+    }
+
+    func refreshRegionAnchor(_ view:PDFView) {
+        guard let rect=selectedBounds,let sheet=rendered?.sheets[safe:pageIndex],
+              let page=view.document?.page(at:pageIndex) else { return }
+        var anchor=view.convert(rect.applying(sheet.transform),from:page)
+        #if os(macOS)
+        if !view.isFlipped { anchor.origin.y=view.bounds.height-anchor.maxY }
+        #endif
+        selectionAnchor=anchor
     }
     func clearSelection() {
         selectedBounds=nil; selectionAnchor=nil; selectedWriting = .unknown
@@ -229,7 +269,7 @@ final class PDFCoordinator: NSObject {
         }
         view.onRegion = { [weak self, weak view] page,rect,kind,open in
             guard let self,let view else { return }
-            self.captureRegion(view,page:page,rect:rect,kind:kind)
+            self.state.captureRegion(view,page:page,rect:rect,kind:kind)
             if open && self.state.selectedBounds != nil { self.state.beginComment() }
         }
         view.onCancelRegion = { [weak self] in self?.state.clearSelection() }
@@ -263,7 +303,7 @@ final class PDFCoordinator: NSObject {
         guard !state.editing, view.document === state.rendered?.pdf else { return }
         if state.selectedKind != .text {
             if (view.currentSelection?.string ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
-                refreshRegionAnchor(view); return
+                state.refreshRegionAnchor(view); return
             }
             state.selectedKind = .text
             state.choosingRegion=false
@@ -290,27 +330,6 @@ final class PDFCoordinator: NSObject {
         state.selectedBounds=original
         state.selectionAnchor=anchor
         state.selectedWriting=state.source?.pdf.page(at:sheet.sourcePage).map { WritingDirection.infer(page:$0,bounds:original) } ?? .unknown
-    }
-    func captureRegion(_ view:ReviewPDFView,page:PDFPage,rect:CGRect,kind:CommentAnchorKind) {
-        guard !state.editing, view.document === state.rendered?.pdf,
-              let index=view.document?.index(for:page), let sheet=state.rendered?.sheets[safe:index] else { return }
-        let clipped=rect.intersection(sheet.target)
-        guard !clipped.isNull,clipped.width > 0,clipped.height > 0 else { return }
-        state.pageIndex=index
-        state.selectedKind=kind
-        state.selectedBounds=clipped.applying(sheet.transform.inverted())
-        // Figures have no writing direction; comments default to horizontal.
-        state.selectedWriting = .horizontalLTR
-        refreshRegionAnchor(view)
-    }
-    func refreshRegionAnchor(_ view:ReviewPDFView) {
-        guard let rect=state.selectedBounds,let sheet=state.rendered?.sheets[safe:state.pageIndex],
-              let page=view.document?.page(at:state.pageIndex) else { return }
-        var anchor=view.convert(rect.applying(sheet.transform),from:page)
-        #if os(macOS)
-        if !view.isFlipped { anchor.origin.y=view.bounds.height-anchor.maxY }
-        #endif
-        state.selectionAnchor=anchor
     }
     deinit { tokens.forEach(NotificationCenter.default.removeObserver) }
 }

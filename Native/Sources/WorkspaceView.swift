@@ -34,14 +34,19 @@ struct WorkspaceView: View {
                     }
                 }
             }
-            #if os(macOS)
+            #if os(iOS)
+            .overlay {
+                if state.choosingRegion {
+                    TouchRegionLayer(state:state)
+                }
+            }
+            #endif
             .overlay(alignment:.bottom) {
                 if state.choosingRegion && !state.draggingRegion {
                     RegionHint(cancel:state.clearSelection)
                         .padding(.bottom,16)
                 }
             }
-            #endif
             .popover(isPresented: Binding(get:{ state.editing },set:{ if !$0 { state.endEditing() } }), attachmentAnchor: .rect(.rect(state.editorAnchor))) {
                 editor
             }
@@ -63,6 +68,7 @@ struct WorkspaceView: View {
                               systemImage:state.choosingRegion ? "rectangle.dashed" : "plus.bubble")
                     }
                     .keyboardShortcut("m",modifiers:[.command,.shift])
+                    .accessibilityIdentifier("addAnnotation")
                     .help(commentHelp)
                     .disabled(state.editing || state.draggingRegion)
                 }
@@ -72,6 +78,7 @@ struct WorkspaceView: View {
                               systemImage:state.showsMargins ? "rectangle.split.3x1.fill" : "rectangle.split.3x1")
                     }
                     .help(state.showsMargins ? "余白を閉じて原稿に戻る（⌘⇧J）" : "コメントを余白に表示（⌘⇧J）")
+                    .accessibilityIdentifier("toggleMargins")
                     .accessibilityValue(state.showsMargins ? "表示中" : "非表示")
                     .keyboardShortcut("j",modifiers:[.command,.shift])
                     .disabled(state.editing)
@@ -84,6 +91,9 @@ struct WorkspaceView: View {
                         Label(saveConfirmation == nil ? "添削済PDFを保存" : "保存しました",
                               systemImage:saveConfirmation == nil ? "square.and.arrow.down" : "checkmark.circle.fill")
                     }
+                        #if os(iOS)
+                        .keyboardShortcut("s")
+                        #endif
                         .help("コメント付きのA3 PDFを保存（⌘S）").disabled(preparingExport || state.editing)
                 }
                 ToolbarItem(placement:.primaryAction) {
@@ -136,7 +146,11 @@ struct WorkspaceView: View {
     private var commentHelp: String {
         if state.choosingRegion { return "範囲指定をやめる（Esc）" }
         if state.selectedBounds != nil { return "選択部分にコメントを追加（⌘⇧M）" }
+        #if os(iOS)
+        return "タップで一点、ドラッグで範囲を指定してコメントを追加"
+        #else
         return "コメントを追加（⌘⇧M）\nクリックで一点、ドラッグで範囲を指定"
+        #endif
     }
 
     @ViewBuilder private var pageControls: some View {
@@ -250,11 +264,31 @@ private struct SelectionAction: View {
     }
 }
 
-#if os(macOS)
+#if os(iOS)
+// Only intercept touches while the explicit tool is active. Normal PDFKit
+// scrolling, text selection and pinch gestures keep their system behavior.
+private struct TouchRegionLayer: View {
+    @ObservedObject var state:WorkspaceState
+    @GestureState private var touching=false
+
+    var body:some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance:0,coordinateSpace:.local)
+                .updating($touching) { _,active,_ in active=true }
+                .onChanged { state.selectRegion(from:$0.startLocation,to:$0.location,finished:false) }
+                .onEnded { state.selectRegion(from:$0.startLocation,to:$0.location,finished:true) })
+            .onChange(of:touching) { _, active in
+                if !active && state.draggingRegion { state.clearSelection() }
+            }
+    }
+}
+#endif
+
 private struct RegionHint: View {
     let cancel: () -> Void
     var body: some View {
-        if #available(macOS 26.0,*) {
+        if #available(macOS 26.0,iOS 26.0,*) {
             content.glassEffect(.regular,in:Capsule())
         } else {
             content.background(.regularMaterial,in:Capsule())
@@ -263,14 +297,21 @@ private struct RegionHint: View {
     private var content: some View {
         HStack(spacing:10) {
             Image(systemName:"rectangle.dashed").accessibilityHidden(true)
+            #if os(iOS)
+            Text("タップで一点、ドラッグで範囲を指定").font(.callout)
+            let size:CGFloat=44
+            #else
             Text("ドラッグで範囲を、クリックで一点を指定")
-            Button(action:cancel) { Label("範囲指定をやめる",systemImage:"xmark").frame(width:24,height:24) }
-                .buttonStyle(.plain).help("範囲指定をやめる（Esc）")
+            let size:CGFloat=24
+            #endif
+            Button(action:cancel) {
+                Label("範囲指定をやめる",systemImage:"xmark").frame(width:size,height:size).contentShape(Circle())
+            }
+                .accessibilityIdentifier("stopRegion").buttonStyle(.plain).help("範囲指定をやめる（Esc）")
         }
         .padding(.leading,15).padding(.trailing,8).padding(.vertical,6)
     }
 }
-#endif
 
 private struct AnnotationEditor: View {
     let isExisting: Bool
@@ -441,6 +482,8 @@ private struct AnnotationEditor: View {
         .interactiveDismissDisabled(hasChanges)
     }
 
+    #endif
+
     private var settingsMenu: some View {
         Menu {
             Section {
@@ -466,48 +509,33 @@ private struct AnnotationEditor: View {
                 .frame(width:28,height:28)
                 .contentShape(Circle())
         }
+        #if os(macOS)
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        #else
+        .frame(minWidth:44,minHeight:44)
+        #endif
         .help("コメントの向きと余白の位置")
     }
-    #else
+    #if os(iOS)
     private var content: some View {
         NavigationStack {
-            Form {
-                Section { input.frame(minHeight:110) }
-                Section {
-                    LabeledContent("色") { palette }
-                    Picker("文字の向き",selection:$commentWriting) {
-                        Text("自動（原文に合わせる）").tag("auto")
-                        Text("横書き（左から右）").tag(WritingDirection.horizontalLTR.rawValue)
-                        Text("縦書き（列は右から左）").tag(WritingDirection.verticalRTL.rawValue)
-                        Text("横書き（右から左）").tag(WritingDirection.horizontalRTL.rawValue)
-                        Text("縦書き（列は左から右）").tag(WritingDirection.verticalLTR.rawValue)
-                    }
-                    .help("コメントの文字の向きです。原文の向きは変わりません")
-                    .accessibilityLabel("コメントの文字の向き")
-                    if sourceWriting == .unknown && commentWriting == "auto" {
-                        Text("原文の向きを判定できないため、コメントは横書きになります。")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    LabeledContent("余白の位置") {
-                        Picker("コメントを置く余白",selection:$placement) {
-                            Image(systemName:"sparkles").tag("auto").accessibilityLabel("自動配置")
-                            Image(systemName:"sidebar.left").tag("left").accessibilityLabel("左に配置")
-                            Image(systemName:"sidebar.right").tag("right").accessibilityLabel("右に配置")
-                            Image(systemName:"rectangle.topthird.inset.filled").tag("top").accessibilityLabel("上に配置")
-                            Image(systemName:"rectangle.bottomthird.inset.filled").tag("bottom").accessibilityLabel("下に配置")
-                        }
-                        .labelsHidden().pickerStyle(.segmented).frame(minWidth:180)
-                        .help("コメントを置く余白：自動／左／右／上／下")
-                    }
+            VStack(spacing:8) {
+                input
+                    .frame(minHeight:88)
+                    .padding(8)
+                    .background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:16))
+                ViewThatFits(in:.horizontal) {
+                    HStack(spacing:4) { palette; Spacer(minLength:4); settingsMenu }
+                    VStack(spacing:0) { palette; settingsMenu }
                 }
             }
-            .formStyle(.grouped)
+            .padding(.horizontal,14).padding(.bottom,10)
             .navigationTitle(isExisting ? "コメントを編集" : "コメントを追加")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) {
                     Button(action:onCancel) { Label("キャンセル",systemImage:"xmark") }
+                        .accessibilityIdentifier("cancelAnnotation")
                         .keyboardShortcut(.cancelAction).help("キャンセル（Esc）")
                 }
                 if isExisting {
@@ -518,12 +546,15 @@ private struct AnnotationEditor: View {
                 }
                 ToolbarItem(placement:.confirmationAction) {
                     Button { onApply(text,color,placement,sourceWriting,commentWriting) } label: { Label("完了",systemImage:"checkmark") }
+                        .accessibilityIdentifier("applyAnnotation")
                         .disabled(text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                         .keyboardShortcut(.return,modifiers:.command).help("変更を反映（⌘Return）")
                 }
             }
         }
-        .frame(minWidth:340,idealWidth:380,maxWidth:440,minHeight:430,idealHeight:460)
+        .frame(idealWidth:380,idealHeight:300)
+        .presentationDetents([.medium,.large])
+        .interactiveDismissDisabled(hasChanges)
     }
     #endif
 }
