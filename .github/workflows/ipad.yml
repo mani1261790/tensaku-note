@@ -13,7 +13,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Check unsigned device archive
@@ -22,7 +22,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Select iPad simulator
@@ -41,11 +41,13 @@ jobs:
           xcodebuild -project Native/TensakuNote.xcodeproj -scheme TensakuNotePad \
             -destination "platform=iOS Simulator,id=$IPAD" -configuration Debug \
             -parallel-testing-enabled NO -resultBundlePath iPad.xcresult \
-            SWIFT_ACTIVE_COMPILATION_CONDITIONS=IPAD_UI_FIXTURE test -quiet
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS=IPAD_UI_FIXTURE test
       - name: Export test screenshots
         if: always() && hashFiles('iPad.xcresult/Info.plist') != ''
-        run: xcrun xcresulttool export attachments --path iPad.xcresult --output-path screenshots
-      - uses: actions/upload-artifact@v4
+        run: |
+          xcrun xcresulttool get test-results summary --path iPad.xcresult
+          xcrun xcresulttool export attachments --path iPad.xcresult --output-path screenshots
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: iPad-screenshots
