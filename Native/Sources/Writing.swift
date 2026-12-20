@@ -47,6 +47,7 @@ extension ReviewDocument {
     static let commentWritingKey=PDFAnnotationKey(rawValue:"TensakuCommentWriting")
     func sourceWriting(of note:PDFAnnotation,on page:PDFPage) -> WritingDirection {
         if let raw=note.value(forAnnotationKey:Self.writingKey) as? String, let direction=WritingDirection(rawValue:raw) { return direction }
+        if let kind=note.value(forAnnotationKey:Self.anchorKindKey) as? String, kind != CommentAnchorKind.text.rawValue { return .horizontalLTR }
         return WritingDirection.infer(page:page,bounds:note.bounds)
     }
     func commentWriting(of note:PDFAnnotation,on page:PDFPage) -> WritingDirection {

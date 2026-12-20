@@ -3,28 +3,149 @@ import PDFKit
 
 final class WorkspaceState: ObservableObject {
     @Published var pageIndex = 0
+    @Published var showsMargins = false
     @Published var horizontal = false
     @Published var rightToLeft = false
     @Published var selectedBounds: CGRect?
     @Published var selectionAnchor: CGRect?
+    @Published var selectedKind: CommentAnchorKind = .text
+    @Published var choosingRegion = false
+    @Published var draggingRegion = false
     @Published var selectedWriting:WritingDirection = .unknown
     @Published var active: PDFAnnotation?
     @Published var rendered: A3Exporter.Rendered?
     @Published var editing = false
     @Published var editorAnchor = CGRect(x: 0, y: 0, width: 1, height: 1)
     @Published var error: String?
+    var needsFit = true
+    var pendingLocation: CGPoint?
+    var focusedLocations: [Int:CGPoint] = [:]
+    private var readingScale: CGFloat?
+    var pendingScale: CGFloat?
     weak var pdfView: PDFView?
     weak var source: ReviewDocument?
     var sourcePageIndex: Int { rendered?.sheets[safe: pageIndex]?.sourcePage ?? 0 }
 
     func beginComment() {
+        guard !editing, !draggingRegion else { return }
         active=nil
-        if let selectionAnchor { editorAnchor=selectionAnchor }
+        #if os(macOS)
+        guard selectedBounds != nil else { startRegionSelection(); return }
+        #endif
+        choosingRegion=false
+        if let selectionAnchor {
+            editorAnchor=selectionAnchor
+            if let view=pdfView, !view.bounds.contains(selectionAnchor) {
+                let visible=selectionAnchor.intersection(view.bounds)
+                editorAnchor=visible.isEmpty ? CGRect(x:view.bounds.midX,y:view.bounds.midY,width:1,height:1) : visible
+            }
+        }
         else if let view=pdfView { editorAnchor=CGRect(x:view.bounds.midX,y:view.bounds.midY,width:1,height:1) }
         editing=true
     }
 
+    func startRegionSelection() {
+        guard !editing else { return }
+        clearSelection()
+        choosingRegion=true
+        pdfView?.clearSelection()
+    }
+    func clearSelection() {
+        selectedBounds=nil; selectionAnchor=nil; selectedWriting = .unknown
+        selectedKind = .text; choosingRegion=false; draggingRegion=false
+    }
+
+    func endEditing() {
+        editing=false
+        active=nil
+        clearSelection()
+        pdfView?.clearSelection()
+    }
+
+    // Prefer space outside the selection. A selection can extend past the viewport.
+    func actionPosition(for anchor: CGRect, in size: CGSize) -> CGPoint? {
+        Self.actionPosition(for:anchor,in:size) { rect in
+            guard let view=pdfView, let page=view.document?.page(at:pageIndex) else { return false }
+            var check=rect
+            #if os(macOS)
+            if !view.isFlipped { check.origin.y=view.bounds.height-check.maxY }
+            #endif
+            let box=view.convert(check,to:page)
+            if page.reviewComment(at:box.center) != nil { return true }
+            return !(page.selection(for:box)?.string ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    static func actionPosition(for anchor: CGRect, in size: CGSize, occupied: (CGRect)->Bool = { _ in false }) -> CGPoint? {
+        let visible = anchor.intersection(CGRect(origin:.zero,size:size))
+        let inset: CGFloat = 26
+        guard !visible.isEmpty, size.width >= inset*2, size.height >= inset*2 else { return nil }
+        let x = min(max(visible.maxX-inset, inset), size.width-inset)
+        let y = min(max(visible.midY,inset),size.height-inset)
+        let safe=CGRect(origin:.zero,size:size).insetBy(dx:inset-1,dy:inset-1)
+        let candidates=[
+            CGPoint(x:visible.maxX+inset,y:y),
+            CGPoint(x:x,y:visible.minY-inset),
+            CGPoint(x:x,y:visible.maxY+inset),
+            CGPoint(x:visible.minX-inset,y:y)
+        ].filter { safe.contains($0) }
+        let free=candidates.first { point in
+            !occupied(CGRect(x:point.x-20,y:point.y-20,width:40,height:40))
+        }
+        return free ?? candidates.first ?? CGPoint(x:x,y:size.height-inset)
+    }
+
+    private func locationInSource() -> (page:Int,point:CGPoint)? {
+        guard let view=pdfView,view.document === rendered?.pdf,
+              let destination=view.currentDestination,let page=destination.page,
+              let index=view.document?.index(for:page),let sheet=rendered?.sheets[safe:index] else { return nil }
+        let point=destination.point
+        guard point.x.isFinite,point.y.isFinite else { return nil }
+        let clipped=CGPoint(x:min(max(point.x,sheet.target.minX),sheet.target.maxX),
+                            y:min(max(point.y,sheet.target.minY),sheet.target.maxY))
+        return (sheet.sourcePage,clipped.applying(sheet.transform.inverted()))
+    }
+
+    func fitPage() {
+        guard let view=pdfView, let page=view.currentPage else { return }
+        Self.fit(view,page:page,margins:showsMargins)
+    }
+
+    static func fit(_ view:PDFView,page:PDFPage,margins:Bool,scale:CGFloat?=nil) {
+        let bounds=page.bounds(for:.cropBox)
+        let width=max(0.1,(view.bounds.width-24)/bounds.width)
+        let height=max(0.1,(view.bounds.height-24)/bounds.height)
+        view.autoScales=false
+        view.scaleFactor=scale ?? (margins ? min(width,height) : width)
+    }
+
+    func toggleMargins() {
+        guard !editing,let source else { return }
+        let location=locationInSource()
+        if !showsMargins {
+            focusedLocations.removeAll()
+            if let location { focusedLocations[location.page]=location.point }
+            readingScale=pdfView?.scaleFactor
+        } else {
+            pendingScale=readingScale
+            readingScale=nil
+        }
+        let restore=showsMargins ? focusedLocations[location?.page ?? sourcePageIndex] : nil
+        clearSelection()
+        showsMargins.toggle()
+        needsFit=true
+        rebuild(source)
+        // A whole-sheet overview cannot retain a scroll offset itself. Keep the
+        // reading position separately, so returning to the original restores it.
+        if let restore { pendingLocation=restore }
+    }
+
     func rebuild(_ document: ReviewDocument) {
+        var originalPage=sourcePageIndex
+        if let location=locationInSource() {
+            originalPage=location.page
+            pendingLocation=location.point
+        }
         source = document
         if let first=document.pdf.page(at:0) {
             let bounds=first.bounds(for:.cropBox)
@@ -32,13 +153,18 @@ final class WorkspaceState: ObservableObject {
             horizontal = rotated ? bounds.height > bounds.width : bounds.width > bounds.height
         }
         do {
-            rendered = try A3Exporter.render(document)
-            pageIndex = min(pageIndex, max(0, (rendered?.pdf.pageCount ?? 1)-1))
+            let next=try showsMargins ? A3Exporter.render(document) : A3Exporter.renderOriginal(document)
+            let nextIndex=next.sheets.firstIndex { $0.sourcePage == originalPage } ?? 0
+            if let old=rendered?.sheets[safe:pageIndex],let new=next.sheets[safe:nextIndex],old.target.size != new.target.size {
+                needsFit=true
+            }
+            pageIndex=nextIndex
+            rendered=next
         } catch { self.error = error.localizedDescription }
     }
     func go(_ index: Int) {
         guard let page = rendered?.pdf.page(at: index) else { return }
-        pageIndex = index; selectedBounds = nil; selectionAnchor=nil; selectedWriting = .unknown
+        pageIndex = index; clearSelection()
         pdfView?.go(to: page)
     }
     func hit(_ note: PDFAnnotation) {
@@ -53,7 +179,25 @@ final class WorkspaceState: ObservableObject {
             #endif
             editorAnchor=rect
         }
-        active = page.annotations[a]; editing = true
+        active = page.annotations[a]
+        selectedKind=CommentAnchorKind(rawValue:active?.value(forAnnotationKey:ReviewDocument.anchorKindKey) as? String ?? "text") ?? .text
+        selectedBounds=active?.bounds
+        if let view=pdfView, let sheet=rendered?.sheets[safe:pageIndex],let displayedPage=view.document?.page(at:pageIndex),let active {
+            var rect=view.convert(active.bounds.applying(sheet.transform),from:displayedPage)
+            #if os(macOS)
+            if !view.isFlipped { rect.origin.y=view.bounds.height-rect.maxY }
+            #endif
+            selectionAnchor=rect
+        }
+        choosingRegion=false; editing = true
+    }
+}
+
+extension PDFPage {
+    func reviewComment(at point:CGPoint) -> PDFAnnotation? {
+        annotations.filter {
+            $0.value(forAnnotationKey:A3Exporter.sourceIndexKey) != nil && $0.bounds.contains(point)
+        }.min { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
     }
 }
 
@@ -72,15 +216,29 @@ final class PDFCoordinator: NSObject {
             DispatchQueue.main.async {
                 guard let self, let view, view.document === self.state.rendered?.pdf,
                       let page=view.currentPage, let index=view.document?.index(for:page) else { return }
-                if self.state.pageIndex != index {
-                    self.state.selectedBounds=nil
-                    self.state.selectionAnchor=nil
-                    self.state.selectedWriting = .unknown
+                if self.state.pageIndex != index && !self.state.editing {
+                    self.state.clearSelection()
                 }
-                self.state.pageIndex=index
+                if !self.state.editing { self.state.pageIndex=index }
             }
         })
         #if os(macOS)
+        view.sourceBounds = { [weak self, weak view] page in
+            guard let self,let view,let index=view.document?.index(for:page) else { return nil }
+            return self.state.rendered?.sheets[safe:index]?.target
+        }
+        view.onRegion = { [weak self, weak view] page,rect,kind,open in
+            guard let self,let view else { return }
+            self.captureRegion(view,page:page,rect:rect,kind:kind)
+            if open && self.state.selectedBounds != nil { self.state.beginComment() }
+        }
+        view.onCancelRegion = { [weak self] in self?.state.clearSelection() }
+        view.onBeginRegion = { [weak self] in
+            guard let state=self?.state else { return }
+            let mode=state.choosingRegion
+            state.clearSelection(); state.choosingRegion=mode; state.draggingRegion=true
+        }
+        view.onEndRegion = { [weak self] in self?.state.draggingRegion=false }
         view.onAddComment = { [weak self, weak view] in
             guard let self, let view else { return }
             self.captureSelection(view)
@@ -103,6 +261,14 @@ final class PDFCoordinator: NSObject {
     }
     func captureSelection(_ view: ReviewPDFView) {
         guard !state.editing, view.document === state.rendered?.pdf else { return }
+        if state.selectedKind != .text {
+            if (view.currentSelection?.string ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                refreshRegionAnchor(view); return
+            }
+            state.selectedKind = .text
+            state.choosingRegion=false
+        }
+        guard !state.choosingRegion else { return }
         guard let selection=view.currentSelection, !(selection.string ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
               let page=selection.pages.first,
               let index=view.document?.index(for:page), let sheet=state.rendered?.sheets[safe:index] else {
@@ -120,9 +286,31 @@ final class PDFCoordinator: NSObject {
         if !view.isFlipped { anchor.origin.y=view.bounds.height-anchor.maxY }
         #endif
         state.pageIndex=index
+        state.selectedKind = .text
         state.selectedBounds=original
         state.selectionAnchor=anchor
         state.selectedWriting=state.source?.pdf.page(at:sheet.sourcePage).map { WritingDirection.infer(page:$0,bounds:original) } ?? .unknown
+    }
+    func captureRegion(_ view:ReviewPDFView,page:PDFPage,rect:CGRect,kind:CommentAnchorKind) {
+        guard !state.editing, view.document === state.rendered?.pdf,
+              let index=view.document?.index(for:page), let sheet=state.rendered?.sheets[safe:index] else { return }
+        let clipped=rect.intersection(sheet.target)
+        guard !clipped.isNull,clipped.width > 0,clipped.height > 0 else { return }
+        state.pageIndex=index
+        state.selectedKind=kind
+        state.selectedBounds=clipped.applying(sheet.transform.inverted())
+        // Figures have no writing direction; comments default to horizontal.
+        state.selectedWriting = .horizontalLTR
+        refreshRegionAnchor(view)
+    }
+    func refreshRegionAnchor(_ view:ReviewPDFView) {
+        guard let rect=state.selectedBounds,let sheet=state.rendered?.sheets[safe:state.pageIndex],
+              let page=view.document?.page(at:state.pageIndex) else { return }
+        var anchor=view.convert(rect.applying(sheet.transform),from:page)
+        #if os(macOS)
+        if !view.isFlipped { anchor.origin.y=view.bounds.height-anchor.maxY }
+        #endif
+        state.selectionAnchor=anchor
     }
     deinit { tokens.forEach(NotificationCenter.default.removeObserver) }
 }
@@ -143,19 +331,84 @@ final class ReviewPDFView: PDFView {
         return menu
     }
     @objc private func addSelectionComment() { onAddComment?() }
+    var choosingRegion=false
+    var editingAnnotation=false
+    var sourceBounds: ((PDFPage)->CGRect?)?
+    var onRegion: ((PDFPage,CGRect,CommentAnchorKind,Bool)->Void)?
+    var onCancelRegion: (() -> Void)?
+    var onBeginRegion: (() -> Void)?
+    var onEndRegion: (() -> Void)?
     private var down: CGPoint?
+    private var regionPage: PDFPage?
+    private var regionWasExplicit=false
+    private var didDrag=false
     private var monitor: Any?
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if choosingRegion { addCursorRect(bounds,cursor:.crosshair) }
+    }
+    private func isText(at point:CGPoint,on page:PDFPage)->Bool {
+        let index=page.characterIndex(at:convert(point,to:page))
+        guard index >= 0,index < page.numberOfCharacters else { return false }
+        let glyph=convert(page.characterBounds(at:index),from:page).insetBy(dx:-3,dy:-3)
+        return glyph.contains(point)
+    }
+    private func regionRect(from start:CGPoint,to end:CGPoint,on page:PDFPage)->CGRect {
+        let a=convert(start,to:page),b=convert(end,to:page)
+        return CGRect(x:min(a.x,b.x),y:min(a.y,b.y),width:max(0.1,abs(a.x-b.x)),height:max(0.1,abs(a.y-b.y)))
+    }
     func installTap() {
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
-            guard let self, event.window === self.window else { return event }
-            let point = self.convert(event.locationInWindow, from: nil)
-            if event.type == .leftMouseDown { self.down = point; return event }
-            guard let start = self.down, hypot(point.x-start.x, point.y-start.y) < 4,
-                  self.bounds.contains(point), let page = self.page(for: point, nearest: false),
-                  let note = page.annotations.first(where: {
-                      $0.value(forAnnotationKey: A3Exporter.sourceIndexKey) != nil &&
-                      $0.bounds.contains(self.convert(point, to: page))
-                  }) else { return event }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown,.leftMouseDragged,.leftMouseUp,.keyDown]) { [weak self] event in
+            guard let self,event.window === self.window,!self.editingAnnotation else { return event }
+            if event.type == .keyDown {
+                if event.keyCode == 53 {
+                    self.regionPage=nil;self.down=nil;self.onCancelRegion?()
+                    self.clearSelection()
+                }
+                return event
+            }
+            let point=self.convert(event.locationInWindow,from:nil)
+            if event.type == .leftMouseDown {
+                self.down=nil;self.didDrag=false;self.regionPage=nil
+                guard let content=self.window?.contentView,
+                      let hit=content.hitTest(content.convert(event.locationInWindow,from:nil)),
+                      hit === self || hit.isDescendant(of:self) else { return event }
+                self.down=point
+                guard self.bounds.contains(point),let page=self.page(for:point,nearest:false),
+                      let target=self.sourceBounds?(page),target.contains(self.convert(point,to:page)) else { return event }
+                if self.choosingRegion || !self.isText(at:point,on:page) {
+                    self.regionPage=page;self.regionWasExplicit=self.choosingRegion
+                    self.onBeginRegion?()
+                    self.choosingRegion=self.regionWasExplicit
+                    self.clearSelection()
+                    return nil
+                }
+                self.onCancelRegion?()
+                return event
+            }
+            if let start=self.down,let page=self.regionPage {
+                if event.type == .leftMouseDragged {
+                    if hypot(point.x-start.x,point.y-start.y)>6 {
+                        self.didDrag=true
+                        self.onRegion?(page,self.regionRect(from:start,to:point,on:page),.area,false)
+                    }
+                    return nil
+                }
+                if event.type == .leftMouseUp {
+                    self.regionPage=nil;self.down=nil
+                    self.onEndRegion?()
+                    if self.didDrag {
+                        self.onRegion?(page,self.regionRect(from:start,to:point,on:page),.area,self.regionWasExplicit)
+                    } else if self.regionWasExplicit {
+                        let p=self.convert(point,to:page),size=8/max(self.scaleFactor,0.01)
+                        self.onRegion?(page,CGRect(x:p.x-size/2,y:p.y-size/2,width:size,height:size),.point,true)
+                    } else if let note=page.reviewComment(at:self.convert(point,to:page)) { self.onHit?(note) }
+                    return nil
+                }
+            }
+            guard event.type == .leftMouseUp,let start=self.down,hypot(point.x-start.x,point.y-start.y)<4,
+                  self.bounds.contains(point),let page=self.page(for:point,nearest:false),
+                  let note=page.reviewComment(at:self.convert(point,to:page)) else { return event }
             DispatchQueue.main.async { [weak self] in self?.onHit?(note) }
             return event
         }
@@ -173,7 +426,7 @@ final class ReviewPDFView: PDFView {
     @objc func hitComment(_ recognizer: UITapGestureRecognizer) {
         let point = recognizer.location(in: self)
         guard let page = page(for: point, nearest: false),
-              let note = page.annotations.first(where: { $0.value(forAnnotationKey: A3Exporter.sourceIndexKey) != nil && $0.bounds.contains(convert(point, to: page)) }) else { return }
+              let note = page.reviewComment(at:convert(point,to:page)) else { return }
         onHit?(note)
     }
 }
@@ -194,6 +447,13 @@ func configure(_ view: ReviewPDFView, coordinator: PDFCoordinator) {
     coordinator.connect(view)
 }
 func update(_ view: ReviewPDFView, state: WorkspaceState) {
+    #if os(macOS)
+    view.editingAnnotation=state.editing
+    if view.choosingRegion != state.choosingRegion {
+        view.choosingRegion=state.choosingRegion
+        view.window?.invalidateCursorRects(for:view)
+    }
+    #endif
     let scale = view.scaleFactor
     let direction:PDFDisplayDirection = state.horizontal ? .horizontal : .vertical
     let rtl=state.horizontal && state.rightToLeft
@@ -209,6 +469,24 @@ func update(_ view: ReviewPDFView, state: WorkspaceState) {
     view.document = state.rendered?.pdf
     if let page = state.rendered?.pdf.page(at: state.pageIndex) { view.go(to: page) }
     if !first { view.scaleFactor = scale }
+    let fit=state.needsFit, location=state.pendingLocation, margins=state.showsMargins
+    let resumeScale=state.pendingScale
+    state.needsFit=false;state.pendingLocation=nil;state.pendingScale=nil
+    guard let rendered=state.rendered else { return }
+    let index=state.pageIndex
+    DispatchQueue.main.async { [weak view] in
+        guard let view,view.document === rendered.pdf,
+              let page=rendered.pdf.page(at:index),let sheet=rendered.sheets[safe:index] else { return }
+        if fit && view.bounds.width > 100 {
+            WorkspaceState.fit(view,page:page,margins:margins,scale:resumeScale)
+        }
+        if let location {
+            view.go(to:PDFDestination(page:page,at:location.applying(sheet.transform)))
+        } else {
+            let bounds=page.bounds(for:.cropBox)
+            view.go(to:PDFDestination(page:page,at:CGPoint(x:bounds.minX,y:bounds.maxY)))
+        }
+    }
 }
 #if os(macOS)
 struct PDFCanvas: NSViewRepresentable {

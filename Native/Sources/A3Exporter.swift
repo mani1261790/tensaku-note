@@ -61,6 +61,67 @@ struct A3Exporter {
         return data
     }
 
+    // Editing view: original page size, selectable vector content and small marks.
+    // It never enters the export path and never changes the source PDF.
+    static func renderOriginal(_ document:ReviewDocument) throws -> Rendered {
+        let output=NSMutableData()
+        var media=CGRect(origin:.zero,size:size)
+        guard let consumer=CGDataConsumer(data:output),
+              let context=CGContext(consumer:consumer,mediaBox:&media,nil) else { throw CocoaError(.fileWriteUnknown) }
+        var sheets:[Sheet]=[]
+        var hits:[(Int,CGRect,PDFAnnotation,Int)]=[]
+        for index in 0..<document.pdf.pageCount {
+            guard let page=document.pdf.page(at:index),let ref=page.pageRef else { continue }
+            let crop=page.bounds(for:.cropBox)
+            let rotated=abs(page.rotation % 180)==90
+            var box=CGRect(origin:.zero,size:rotated ? CGSize(width:crop.height,height:crop.width) : crop.size)
+            let transform=ref.getDrawingTransform(.cropBox,rect:box,rotate:0,preserveAspectRatio:true)
+            sheets.append(Sheet(sourcePage:index,transform:transform,target:box))
+            context.beginPDFPage([kCGPDFContextMediaBox as String:Data(bytes:&box,count:MemoryLayout<CGRect>.size)] as CFDictionary)
+            let comments=document.comments(on:page)
+            context.saveGState();context.concatenate(transform);context.drawPDFPage(ref)
+            for annotation in page.annotations where !comments.contains(annotation) && annotation.type != "Popup" {
+                annotation.draw(with:.cropBox,in:context)
+            }
+            context.restoreGState()
+            for note in comments {
+                let sourceIndex=page.annotations.firstIndex(of:note)!
+                let kind=CommentAnchorKind(rawValue:note.value(forAnnotationKey:ReviewDocument.anchorKindKey) as? String ?? "text") ?? .text
+                let anchor=note.bounds.applying(transform)
+                let color=note.color.withAlphaComponent(1).cgColor
+                context.setStrokeColor(color);context.setLineWidth(0.8)
+                if kind == .text {
+                    let vertical=document.sourceWriting(of:note,on:page).vertical
+                    let a=CGPoint(x:vertical ? note.bounds.maxX : note.bounds.minX,y:note.bounds.minY)
+                    let b=CGPoint(x:note.bounds.maxX,y:vertical ? note.bounds.maxY : note.bounds.minY)
+                    context.move(to:a.applying(transform));context.addLine(to:b.applying(transform));context.strokePath()
+                }
+                // A small bubble stays discoverable when the margin text is hidden.
+                let point=kind == .point ? anchor.center : CGPoint(x:anchor.maxX+7,y:anchor.midY)
+                let x=min(max(point.x,8),box.maxX-8),y=min(max(point.y,8),box.maxY-8)
+                let mark=CGRect(x:x-6,y:y-6,width:12,height:12)
+                context.setFillColor(CGColor(gray:1,alpha:0.94));context.fillEllipse(in:mark);context.strokeEllipse(in:mark)
+                context.setFillColor(color)
+                for dx in [-2.5,0.0,2.5] { context.fillEllipse(in:CGRect(x:x+dx-0.6,y:y-0.6,width:1.2,height:1.2)) }
+                hits.append((index,anchor.insetBy(dx:-2,dy:-3),note,sourceIndex))
+                hits.append((index,mark.insetBy(dx:-3,dy:-3),note,sourceIndex))
+            }
+            context.endPDFPage()
+        }
+        context.closePDF()
+        guard let pdf=PDFDocument(data:output as Data) else { throw CocoaError(.fileWriteUnknown) }
+        for (index,rect,source,sourceIndex) in hits {
+            let annotation=PDFAnnotation(bounds:rect,forType:.square,withProperties:nil)
+            annotation.shouldDisplay=false;annotation.shouldPrint=false
+            annotation.contents=source.contents;annotation.color = .clear
+            let border=PDFBorder();border.lineWidth=0;annotation.border=border
+            annotation.setValue(index,forAnnotationKey:sourcePageKey)
+            annotation.setValue(sourceIndex,forAnnotationKey:sourceIndexKey)
+            pdf.page(at:index)?.addAnnotation(annotation)
+        }
+        return Rendered(pdf:pdf,sheets:sheets)
+    }
+
     static func render(_ document: ReviewDocument) throws -> Rendered {
         var sheets: [Sheet] = []
         var notes: [(Int, CGRect, PDFAnnotation, Int, Int)] = []
@@ -170,11 +231,24 @@ struct A3Exporter {
                     let color=note.color.withAlphaComponent(1).cgColor
                     context.setStrokeColor(color);context.setLineWidth(0.65)
                     let sourceWriting=document.sourceWriting(of:note,on:page)
-                    let a=sourceWriting.vertical ? CGPoint(x:note.bounds.maxX,y:note.bounds.minY) : CGPoint(x:note.bounds.minX,y:note.bounds.minY)
-                    let b=sourceWriting.vertical ? CGPoint(x:note.bounds.maxX,y:note.bounds.maxY) : CGPoint(x:note.bounds.maxX,y:note.bounds.minY)
-                    context.move(to:a.applying(transform));context.addLine(to:b.applying(transform));context.strokePath()
+                    let kind=CommentAnchorKind(rawValue:note.value(forAnnotationKey:ReviewDocument.anchorKindKey) as? String ?? "text") ?? .text
                     let band=edge == "top" || edge == "bottom"
                     let marker=band ? CGPoint(x:anchor.midX,y:edge == "top" ? target.maxY-7 : target.minY+7) : CGPoint(x:edge == "left" ? target.minX+7 : target.maxX-7,y:anchor.midY)
+                    if kind == .text {
+                        let a=sourceWriting.vertical ? CGPoint(x:note.bounds.maxX,y:note.bounds.minY) : CGPoint(x:note.bounds.minX,y:note.bounds.minY)
+                        let b=sourceWriting.vertical ? CGPoint(x:note.bounds.maxX,y:note.bounds.maxY) : CGPoint(x:note.bounds.maxX,y:note.bounds.minY)
+                        context.move(to:a.applying(transform));context.addLine(to:b.applying(transform));context.strokePath()
+                    } else {
+                        // The selection rectangle is only an editing affordance. On paper,
+                        // a dot and leader identify the figure without enclosing it.
+                        let origin:CGPoint
+                        if kind == .point { origin=CGPoint(x:anchor.midX,y:anchor.midY) }
+                        else if band { origin=CGPoint(x:anchor.midX,y:edge == "top" ? anchor.maxY : anchor.minY) }
+                        else { origin=CGPoint(x:edge == "left" ? anchor.minX : anchor.maxX,y:anchor.midY) }
+                        context.setFillColor(color)
+                        context.fillEllipse(in:CGRect(x:origin.x-2,y:origin.y-2,width:4,height:4))
+                        context.move(to:origin);context.addLine(to:marker);context.strokePath()
+                    }
                     context.setLineWidth(0.45);context.move(to:marker)
                     if band {
                         let corridor=edge == "top" ? target.maxY+8 : target.minY-8

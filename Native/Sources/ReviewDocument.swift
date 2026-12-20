@@ -12,6 +12,10 @@ typealias PlatformColor = UIColor
 typealias PlatformFont = UIFont
 #endif
 
+enum CommentAnchorKind: String {
+    case text, area, point
+}
+
 final class ReviewDocument: ReferenceFileDocument {
     static var readableContentTypes: [UTType] { [.pdf] }
     static var writableContentTypes: [UTType] { [.pdf] }
@@ -86,6 +90,8 @@ final class ReviewDocument: ReferenceFileDocument {
         changed()
     }
 
+    static let anchorKindKey = PDFAnnotationKey(rawValue:"TensakuAnchorKind")
+
     static let sideKey = PDFAnnotationKey(rawValue: "TensakuSide")
 
     func comments(on page: PDFPage) -> [PDFAnnotation] {
@@ -114,13 +120,15 @@ final class ReviewDocument: ReferenceFileDocument {
     }
 
     @discardableResult
-    func add(on page: PDFPage, side: String = "auto", selection: CGRect?) -> PDFAnnotation {
+    func add(on page: PDFPage, side: String = "auto", selection: CGRect?, kind: CommentAnchorKind = .text) -> PDFAnnotation {
         let bounds = page.bounds(for: .cropBox)
         let region = selection?.intersection(bounds)
         let hasSelection = region != nil && !region!.isEmpty && !region!.isNull
         let rect = hasSelection ? region! : CGRect(x: side == "left" ? bounds.minX+40 : side == "right" ? bounds.maxX-64 : bounds.midX-12,
                                                    y: bounds.midY, width: 24, height: 24)
-        let annotation = PDFAnnotation(bounds: rect, forType: hasSelection ? .underline : .text, withProperties: nil)
+        let annotation = PDFAnnotation(bounds: rect, forType: hasSelection ? (kind == .text ? .underline : .square) : .text, withProperties: nil)
+        annotation.setValue(kind.rawValue,forAnnotationKey:Self.anchorKindKey)
+        if kind != .text { let border=PDFBorder(); border.lineWidth=0; annotation.border=border }
         annotation.contents = ""
         annotation.userName = NSFullUserName()
         annotation.color = PlatformColor(red: 0.706, green: 0.227, blue: 0.259, alpha: 1)
