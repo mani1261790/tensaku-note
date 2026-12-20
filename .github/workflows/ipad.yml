@@ -9,6 +9,15 @@ on:
 permissions:
   contents: read
 jobs:
+  device-archive:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check unsigned device archive
+        run: scripts/check-ipad.sh
   simulator:
     runs-on: macos-26
     timeout-minutes: 20
@@ -26,12 +35,9 @@ jobs:
           pads=[d for runtime,items in devices.items() if "iOS-26" in runtime for d in items if d["name"].startswith("iPad")]
           print(next((p for p in pads if "11-inch" in p["name"]),pads[0])["udid"])')
           echo "IPAD=$ipad" >> "$GITHUB_ENV"
-          xcrun simctl boot "$ipad"
-      - name: Check unsigned device archive
-        run: scripts/check-ipad.sh
+          xcrun simctl bootstatus "$ipad" -b
       - name: Test region, point and margin controls
         run: |
-          xcrun simctl bootstatus "$IPAD" -b
           xcodebuild -project Native/TensakuNote.xcodeproj -scheme TensakuNotePad \
             -destination "platform=iOS Simulator,id=$IPAD" -configuration Debug \
             -parallel-testing-enabled NO -resultBundlePath iPad.xcresult \
