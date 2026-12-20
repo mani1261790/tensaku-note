@@ -28,9 +28,14 @@ xcodebuild -project Native/TensakuNote.xcodeproj -scheme TensakuNotePad \
 
 ## 実機とTestFlight
 
+0.2.5以降は `io.github.mani1261790.TensakuNote` を使用する。App Store Connectの対象は「添削ノート for iPad」。ホーム画面の表示名は「添削ノート」。
+
 1. Xcodeで開発チームを選択し、対象のiPadを接続して実行する。開発用IPAは署名に使用したプロビジョニングプロファイルの対象端末に限定される。IPA、署名ファイルやプロファイルをGitHubへ置かない。
 2. 「ファイル」で端末内とiCloud DriveのPDFを開く。文字・図・一点の注釈、キーボード表示中の入力、Apple Pencil、回転と画面分割、A3書き出し、原本保護、再読込と編集を確認する。
 3. 配布するチームで明示的なBundle IDとApp Store Connectのアプリレコードを確認する。配布用の署名設定を整え、同じバージョンを再提出するときはビルド番号を増やす。
-4. XcodeのProduct → ArchiveからOrganizerで検証し、App Store Connectへアップロードする。処理完了後に輸出コンプライアンス情報とテスト情報を確認し、TestFlightの内部テストを開始する。
+4. 内部テスト用には、XcodeのProduct → ArchiveからOrganizerの「Distribute App」→「TestFlight Internal Only」を選ぶ。初回はXcodeでアプリ名と主言語を確認してアプリレコードを作成できる。この配布方法を選んだビルドは外部テストや一般公開には使えない。
+5. App Store Connectの「TestFlight」でAppleの処理完了を確認し、内部グループに対象ビルドとテスター本人を追加する。本人だけで試す場合は既存グループの参加者と自動配布設定も確認する。iPadで招待を開き、TestFlightからインストールする。
+
+現在のiPad版は独自の暗号機能や暗号ライブラリを含まないため、`Info-iPad.plist` の `ITSAppUsesNonExemptEncryption` は `false`。依存関係や機能を変更する場合は[Appleの輸出コンプライアンスの説明](https://developer.apple.com/documentation/security/complying-with-encryption-export-regulations)に沿って再確認する。
 
 詳しくはAppleの[ビルドのアップロード](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)と[TestFlightの概要](https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview/)を参照。

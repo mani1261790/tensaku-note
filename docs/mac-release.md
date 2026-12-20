@@ -12,12 +12,20 @@ Icon Composer付属CLIでDefault / DarkをPNGへ書き出して確認できる�
   --platform macOS --rendition Default --width 1024 --height 1024 --scale 1 --design-generation 26
 ```
 
+## 識別子の変更
+
+0.2.5（ビルド7）からMac版とiPad版のBundle IDは `io.github.mani1261790.TensakuNote`。変更する場合は `Native/create_project.py` から再生成し、両プラットフォームの検査も更新する。SparkleのMachサービス名にはビルド済みアプリのIDを使う。
+
+0.2.4以前のMac版には[案内のみの更新](https://sparkle-project.org/documentation/publishing/)を表示し、リリースページから一度だけ手動で入れ替えてもらう。旧版から最新版に直接移る場合に備えて、今後も `--informational-update-versions '<7'` と `--link` を指定する。ビルド7以降同士は通常の更新を使う。
+
 ## 更新設定
 
 Sparkle 2.10.1を固定。取得スクリプトでSHA-256を検証する。公開鍵とHTTPS appcast URLのみInfo.plistへ格納する。秘密鍵はmacOS Keychainに保持し、GitやZIPへ含めない。
 
+`SPARKLE_ACCOUNT` には署名鍵を登録したときのキーチェーンのアカウント名を指定する。このプロジェクトでは0.2.4のBundle IDに対応する既存鍵を引き続き使う。以下の鍵生成と公開鍵の設定は初回のみ行う。
+
 ```sh
-Native/Vendor/Sparkle/bin/generate_keys --account net.liberka.TensakuNote
+Native/Vendor/Sparkle/bin/generate_keys --account "$SPARKLE_ACCOUNT"
 python3 scripts/configure-updates.py --feed 'https://github.com/mani1261790/tensaku-note/releases/latest/download/appcast.xml' --public-key 'PUBLIC_KEY'
 ```
 
@@ -30,13 +38,13 @@ python3 scripts/configure-updates.py --feed 'https://github.com/mani1261790/tens
 3. `TENSAKU_SIGN_IDENTITY='Developer ID Application: …' scripts/build-mac.sh` で署名する。証明書は環境ごとに指定する。
 4. `ditto -c -k --sequesterRsrc --keepParent 'output/添削ノート.app' output/releases/TensakuNote-VERSION.zip` でZIP化し、自分のnotarytool Keychainプロファイルを使ってAppleへ公証提出する。
 5. Acceptedを確認後、`xcrun stapler staple 'output/添削ノート.app'` を実行し、ZIPを再作成する。`codesign --verify --deep --strict`、`spctl --assess --type execute`、`xcrun stapler validate` を確認する。
-6. 同じバージョンのZIPを変更せず、`generate_appcast --account net.liberka.TensakuNote --download-url-prefix https://github.com/mani1261790/tensaku-note/releases/download/vVERSION/ output/releases` でEd25519署名入りappcastを作る。作成ディレクトリには今回配信するアーカイブだけを置く。
+6. 同じバージョンのZIPを変更せず、`generate_appcast --account "$SPARKLE_ACCOUNT" --link https://github.com/mani1261790/tensaku-note/releases/latest --informational-update-versions '<7' --download-url-prefix https://github.com/mani1261790/tensaku-note/releases/download/vVERSION/ output/releases` でEd25519署名入りappcastを作る。作成ディレクトリには今回配信するアーカイブだけを置く。
 7. GitHub ReleaseにZIPとappcast.xmlを添付する。配信URLから取得できること、サイズ・SHA-256・Ed25519署名が一致することを確認する。
 
 公開先の `latest` が旧版のままにならないよう、リリースの下書きに両ファイルを添付した上で最新版として公開する。次のコマンドで、旧版アプリが参照するフィードからZIPを取得し、公開鍵による署名、サイズ、ローカルのZIPとの完全一致を検証できる。
 
 ```sh
-swift scripts/verify-update.swift '/Applications/添削ノート.app' output/releases/0.2.4/TensakuNote-0.2.4.zip
+swift scripts/verify-update.swift '/Applications/添削ノート.app' output/releases/0.2.5/TensakuNote-0.2.5.zip
 ```
 
 この検証はアプリを置き換えない。最新版検出の確認には、旧版のSparkleから更新を照会する。

@@ -23,12 +23,14 @@ for item in "$framework/XPCServices/Installer.xpc" "$framework/XPCServices/Downl
   codesign --force --timestamp --options runtime --sign "$identity" "$item"
 done
 entitlements="$stage/entitlements.plist"
-python3 - "$entitlements" <<'PY'
+python3 - "$entitlements" "$stage/添削ノート.app/Contents/Info.plist" <<'PY'
 import plistlib,sys
 from pathlib import Path
 data=plistlib.loads(Path('Native/TensakuNoteMac.entitlements').read_bytes())
 key='com.apple.security.temporary-exception.mach-lookup.global-name'
-data[key]=[v.replace('$(PRODUCT_BUNDLE_IDENTIFIER)','net.liberka.TensakuNote') for v in data[key]]
+bundle_id=plistlib.loads(Path(sys.argv[2]).read_bytes())['CFBundleIdentifier']
+assert bundle_id == 'io.github.mani1261790.TensakuNote', bundle_id
+data[key]=[v.replace('$(PRODUCT_BUNDLE_IDENTIFIER)',bundle_id) for v in data[key]]
 Path(sys.argv[1]).write_bytes(plistlib.dumps(data))
 PY
 codesign --force --timestamp --options runtime --entitlements "$entitlements" --sign "$identity" "$stage/添削ノート.app"

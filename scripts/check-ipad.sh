@@ -12,6 +12,7 @@ import plistlib, sys, subprocess
 from pathlib import Path
 app = Path(sys.argv[1])
 info = plistlib.loads((app/'Info.plist').read_bytes())
+assert info['CFBundleIdentifier'] == 'io.github.mani1261790.TensakuNote'
 assert info['UIDeviceFamily'] == [2]
 assert info['CFBundleDocumentTypes'][0]['LSItemContentTypes'] == ['com.adobe.pdf']
 assert len(info['UISupportedInterfaceOrientations']) == 4

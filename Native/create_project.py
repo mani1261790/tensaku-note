@@ -1,5 +1,6 @@
 from pathlib import Path
 root=Path(__file__).parent
+bundle_id='io.github.mani1261790.TensakuNote'
 files=sorted((root/'Sources').glob('*.swift'))
 ids=lambda n:f'{n:024X}'
 objects=[]
@@ -29,7 +30,7 @@ for n,confs in [(10,(12,13)),(11,(14,15))]:
 for n,name in [(12,'Debug'),(13,'Release')]:
  add(n,f'isa = XCBuildConfiguration; buildSettings = {{ CLANG_ENABLE_MODULES = YES; SWIFT_VERSION = 5.0; }}; name = {name};')
 for n,name in [(14,'Debug'),(15,'Release')]:
- settings='''PRODUCT_BUNDLE_IDENTIFIER = net.liberka.TensakuNote; PRODUCT_NAME = "$(TARGET_NAME)"; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Info.plist; SDKROOT = macosx; SUPPORTED_PLATFORMS = macosx; MACOSX_DEPLOYMENT_TARGET = 14.0; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; ENABLE_APP_SANDBOX = YES; ENABLE_USER_SELECTED_FILES = readwrite; CODE_SIGN_ENTITLEMENTS = TensakuNoteMac.entitlements; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; "FRAMEWORK_SEARCH_PATHS[sdk=macosx*]" = "$(inherited) $(PROJECT_DIR)/Vendor/Sparkle"; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../Frameworks";'''
+ settings=f'''PRODUCT_BUNDLE_IDENTIFIER = {bundle_id}; PRODUCT_NAME = "$(TARGET_NAME)"; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Info.plist; SDKROOT = macosx; SUPPORTED_PLATFORMS = macosx; MACOSX_DEPLOYMENT_TARGET = 14.0; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; ENABLE_APP_SANDBOX = YES; ENABLE_USER_SELECTED_FILES = readwrite; CODE_SIGN_ENTITLEMENTS = TensakuNoteMac.entitlements; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; "FRAMEWORK_SEARCH_PATHS[sdk=macosx*]" = "$(inherited) $(PROJECT_DIR)/Vendor/Sparkle"; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../Frameworks";'''
  if name=='Debug': settings+=' SWIFT_OPTIMIZATION_LEVEL = "-Onone";'
  add(n,f'isa = XCBuildConfiguration; buildSettings = {{ {settings} }}; name = {name};')
 
@@ -38,7 +39,7 @@ add(400,f'isa = PBXNativeTarget; buildConfigurationList = {ids(402)}; buildPhase
 add(401,'isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TensakuNotePad.app; sourceTree = BUILT_PRODUCTS_DIR;')
 add(402,f'isa = XCConfigurationList; buildConfigurations = ({ids(403)},{ids(404)}); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;')
 for n,name in [(403,'Debug'),(404,'Release')]:
- settings = 'PRODUCT_BUNDLE_IDENTIFIER = net.liberka.TensakuNote; PRODUCT_NAME = "$(TARGET_NAME)"; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Info-iPad.plist; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SUPPORTS_MACCATALYST = NO; IPHONEOS_DEPLOYMENT_TARGET = 17.0; TARGETED_DEVICE_FAMILY = 2; CODE_SIGN_STYLE = Automatic; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";'
+ settings = f'PRODUCT_BUNDLE_IDENTIFIER = {bundle_id}; PRODUCT_NAME = "$(TARGET_NAME)"; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Info-iPad.plist; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SUPPORTS_MACCATALYST = NO; IPHONEOS_DEPLOYMENT_TARGET = 17.0; TARGETED_DEVICE_FAMILY = 2; CODE_SIGN_STYLE = Automatic; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";'
  if name=='Debug': settings+=' SWIFT_OPTIMIZATION_LEVEL = "-Onone";'
  add(n,f'isa = XCBuildConfiguration; buildSettings = {{ {settings} }}; name = {name};')
 ipad_files=[]
@@ -59,7 +60,7 @@ add(603,f'isa = PBXBuildFile; fileRef = {ids(602)};')
 add(604,f'isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ({ids(603)}); runOnlyForDeploymentPostprocessing = 0;')
 add(605,f'isa = XCConfigurationList; buildConfigurations = ({ids(606)},{ids(607)}); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release;')
 for n,name in [(606,'Debug'),(607,'Release')]:
- settings='PRODUCT_BUNDLE_IDENTIFIER = net.liberka.TensakuNote.UITests; PRODUCT_NAME = "$(TARGET_NAME)"; GENERATE_INFOPLIST_FILE = YES; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; IPHONEOS_DEPLOYMENT_TARGET = 17.0; TARGETED_DEVICE_FAMILY = 2; TEST_TARGET_NAME = TensakuNotePad;'
+ settings=f'PRODUCT_BUNDLE_IDENTIFIER = {bundle_id}.UITests; PRODUCT_NAME = "$(TARGET_NAME)"; GENERATE_INFOPLIST_FILE = YES; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; IPHONEOS_DEPLOYMENT_TARGET = 17.0; TARGETED_DEVICE_FAMILY = 2; TEST_TARGET_NAME = TensakuNotePad;'
  add(n,f'isa = XCBuildConfiguration; buildSettings = {{ {settings} }}; name = {name};')
 add(608,f'isa = PBXTargetDependency; target = {ids(400)}; targetProxy = {ids(609)};')
 add(609,f'isa = PBXContainerItemProxy; containerPortal = {ids(1)}; proxyType = 1; remoteGlobalIDString = {ids(400)}; remoteInfo = TensakuNotePad;')
