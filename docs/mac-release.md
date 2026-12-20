@@ -33,6 +33,14 @@ python3 scripts/configure-updates.py --feed 'https://github.com/mani1261790/tens
 6. 同じバージョンのZIPを変更せず、`generate_appcast --account net.liberka.TensakuNote --download-url-prefix https://github.com/mani1261790/tensaku-note/releases/download/vVERSION/ output/releases` でEd25519署名入りappcastを作る。作成ディレクトリには今回配信するアーカイブだけを置く。
 7. GitHub ReleaseにZIPとappcast.xmlを添付する。配信URLから取得できること、サイズ・SHA-256・Ed25519署名が一致することを確認する。
 
+公開先の `latest` が旧版のままにならないよう、リリースの下書きに両ファイルを添付した上で最新版として公開する。次のコマンドで、旧版アプリが参照するフィードからZIPを取得し、公開鍵による署名、サイズ、ローカルのZIPとの完全一致を検証できる。
+
+```sh
+swift scripts/verify-update.swift '/Applications/添削ノート.app' output/releases/0.2.4/TensakuNote-0.2.4.zip
+```
+
+この検証はアプリを置き換えない。最新版検出の確認には、旧版のSparkleから更新を照会する。
+
 公開ソースは秘密鍵・公証資格情報・ユーザーPDFを含めない。Icon ComposerのGUI確認や実アプリ操作が未完了のときは、CLIによる画像出力・ビルド・自動テストと区別して報告する。
 
 ## 参照
