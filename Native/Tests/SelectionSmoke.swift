@@ -8,7 +8,9 @@ import PDFKit
         let context=CGContext(consumer:CGDataConsumer(data:data)!,mediaBox:&media,nil)!
         context.beginPDFPage(nil)
         CommentTypesetter.draw("選択した部分へコメントを追加します。",direction:.horizontalLTR,rect:CGRect(x:50,y:650,width:480,height:80),color:CGColor(gray:0,alpha:1),context:context,fontSize:18)
+        CommentTypesetter.draw("二行目の途中まで選びます。",direction:.horizontalLTR,rect:CGRect(x:50,y:610,width:480,height:80),color:CGColor(gray:0,alpha:1),context:context,fontSize:18)
         context.endPDFPage();context.closePDF()
+        try checkDrag(data as Data)
         let model=ReviewDocument(pdf:PDFDocument(data:data as Data)!)
         let state=WorkspaceState();state.rebuild(model)
         let view=ReviewPDFView(frame:CGRect(x:0,y:0,width:1000,height:800))
@@ -54,5 +56,66 @@ import PDFKit
         state.toggleMargins()
         precondition(state.pendingScale==originalScale)
         print("PASS: selection action, anchor, source direction, focus-safe selection retention, clearing and fallback")
+    }
+
+    static func checkDrag(_ data:Data) throws {
+        let model=ReviewDocument(pdf:PDFDocument(data:data)!)
+        let state=WorkspaceState()
+        let view=ReviewPDFView(frame:CGRect(x:0,y:0,width:1000,height:800))
+        let coordinator=PDFCoordinator(state:state)
+        configure(view,coordinator:coordinator)
+        state.rebuild(model)
+        update(view,state:state)
+        let pdf=state.rendered!.pdf
+        let page=pdf.page(at:0)!
+        func center(_ text:String) -> CGPoint {
+            let rect=pdf.findString(text,withOptions:[]).first!.bounds(for:page)
+            return view.convert(rect.center,from:page)
+        }
+        let start=center("部"),end=center("途")
+        state.startRegionSelection()
+        state.selectRegion(from:end,to:start,finished:false)
+        coordinator.captureSelection(view)
+        precondition(state.draggingRegion && !state.editing && state.selectedKind == .text)
+        precondition(view.currentSelection!.string!.hasPrefix("部分"))
+        precondition(view.currentSelection!.string!.hasSuffix("途"))
+        state.selectRegion(from:end,to:start,finished:true)
+        precondition(state.editing && state.selectedLines.count == 2)
+        precondition(state.selectedText == "部分へコメントを追加します。\n二行目の途")
+        let lines=state.selectedLines
+        let note=model.add(on:model.pdf.page(at:0)!,selection:state.selectedBounds,lines:lines)
+        note.contents="二行にまたがる選択"
+        precondition(note.type == "Underline" && note.quadrilateralPoints?.count == 8)
+        state.endEditing()
+        state.startRegionSelection()
+        state.forceRectangle=true
+        state.selectRegion(from:start,to:end,finished:true)
+        precondition(state.editing && state.selectedKind == .area && state.selectedLines.isEmpty)
+        state.endEditing()
+        state.startRegionSelection()
+        let singleEnd=center("追")
+        state.selectRegion(from:start,to:singleEnd,finished:true)
+        precondition(state.editing && state.selectedText == "部分へコメントを追")
+        state.endEditing()
+        precondition(state.selectedText == nil && state.selectedLines.isEmpty)
+        view.setCurrentSelection(pdf.findString("二行目",withOptions:[]).first!,animate:false)
+        state.beginComment()
+        precondition(state.editing && state.selectedText == "二行目")
+        state.endEditing()
+        let restored=ReviewDocument(pdf:PDFDocument(data:try A3Exporter.export(model))!)
+        let saved=restored.pdf.page(at:0)!.annotations[0]
+        precondition(saved.reviewLines.count == 2)
+        for (actual,expected) in zip(saved.reviewLines,lines) {
+            precondition(actual.insetBy(dx:-0.1,dy:-0.1).contains(expected) && expected.insetBy(dx:-0.1,dy:-0.1).contains(actual))
+        }
+        for output in try [A3Exporter.renderOriginal(restored),A3Exporter.render(restored)] {
+            let sheet=output.sheets[0], displayed=output.pdf.page(at:0)!
+            for line in lines {
+                precondition(displayed.reviewComment(at:line.center.applying(sheet.transform))?.contents == note.contents)
+            }
+            let outside=CGPoint(x:lines[1].minX+5,y:lines[0].midY)
+            precondition(displayed.reviewComment(at:outside.applying(sheet.transform)) == nil)
+        }
+        print("PASS: reverse text drag, separate underline quads, exact line hits, forced rectangle and A3 reopening")
     }
 }

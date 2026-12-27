@@ -7,6 +7,9 @@ final class WorkspaceState: ObservableObject {
     @Published var horizontal = false
     @Published var rightToLeft = false
     @Published var selectedBounds: CGRect?
+    private(set) var selectedText: String?
+    private(set) var selectedLines: [CGRect] = []
+    @Published var forceRectangle = false
     @Published var selectionAnchor: CGRect?
     @Published var selectedKind: CommentAnchorKind = .text
     @Published var choosingRegion = false
@@ -29,6 +32,10 @@ final class WorkspaceState: ObservableObject {
     func beginComment() {
         guard !editing, !draggingRegion else { return }
         active=nil
+        if !choosingRegion, selectedBounds == nil, let view=pdfView, let selection=view.currentSelection {
+            // The toolbar can be tapped before PDFKit's selection notification arrives.
+            captureText(selection,in:view)
+        }
         guard selectedBounds != nil else { startRegionSelection(); return }
         choosingRegion=false
         if let selectionAnchor {
@@ -61,12 +68,51 @@ final class WorkspaceState: ObservableObject {
         guard sheet.target.contains(a) else { return }
         let b=view.convert(end,to:page)
         let point=hypot(end.x-start.x,end.y-start.y)<7
+        if !point, !forceRectangle, let selection=page.reviewSelection(from:a,to:b),
+           captureText(selection,in:view,detectWriting:finished) {
+            draggingRegion = !finished
+            view.setCurrentSelection(selection,animate:false)
+            if finished { beginComment() }
+            return
+        }
+        if selectedKind == .text && !selectedLines.isEmpty { view.clearSelection() }
         let radius=5/max(view.scaleFactor,0.01)
         let rect=point ? CGRect(x:a.x-radius,y:a.y-radius,width:radius*2,height:radius*2)
             : CGRect(x:min(a.x,b.x),y:min(a.y,b.y),width:max(0.1,abs(a.x-b.x)),height:max(0.1,abs(a.y-b.y)))
         draggingRegion = !finished
         captureRegion(view,page:page,rect:rect,kind:point ? .point : .area)
         if finished && selectedBounds != nil { beginComment() }
+    }
+
+    @discardableResult
+    func captureText(_ selection:PDFSelection,in view:PDFView,detectWriting:Bool=true) -> Bool {
+        guard !editing, let document=view.document, document === rendered?.pdf,
+              let page=selection.pages.first, page.document === document,
+              let sheet=rendered?.sheets[safe:document.index(for:page)] else { return false }
+        let inverse=sheet.transform.inverted()
+        var lines:[CGRect]=[]
+        var text:[String]=[]
+        for line in selection.selectionsByLine() where line.pages.first === page {
+            let box=line.bounds(for:page).intersection(sheet.target)
+            guard !box.isEmpty, let part=line.string?.trimmingCharacters(in:.whitespacesAndNewlines),
+                  !part.isEmpty else { continue }
+            lines.append(box.applying(inverse))
+            text.append(part)
+        }
+        guard !lines.isEmpty else { return false }
+        let original=lines.reduce(CGRect.null) { $0.union($1) }
+        pageIndex=document.index(for:page)
+        selectedKind = .text
+        selectedText=text.joined(separator:"\n")
+        selectedLines=lines
+        selectedBounds=original
+        refreshSelectionAnchor(view)
+        if detectWriting {
+            selectedWriting=source?.pdf.page(at:sheet.sourcePage).map {
+                WritingDirection.infer(page:$0,bounds:original)
+            } ?? .unknown
+        }
+        return true
     }
 
     func captureRegion(_ view:PDFView,page:PDFPage,rect:CGRect,kind:CommentAnchorKind) {
@@ -76,12 +122,13 @@ final class WorkspaceState: ObservableObject {
         guard !clipped.isNull, clipped.width>0, clipped.height>0 else { return }
         pageIndex=index
         selectedKind=kind
+        selectedLines=[]; selectedText=nil
         selectedBounds=clipped.applying(sheet.transform.inverted())
         selectedWriting = .horizontalLTR
-        refreshRegionAnchor(view)
+        refreshSelectionAnchor(view)
     }
 
-    func refreshRegionAnchor(_ view:PDFView) {
+    func refreshSelectionAnchor(_ view:PDFView) {
         guard let rect=selectedBounds,let sheet=rendered?.sheets[safe:pageIndex],
               let page=view.document?.page(at:pageIndex) else { return }
         var anchor=view.convert(rect.applying(sheet.transform),from:page)
@@ -91,7 +138,10 @@ final class WorkspaceState: ObservableObject {
         selectionAnchor=anchor
     }
     func clearSelection() {
-        selectedBounds=nil; selectionAnchor=nil; selectedWriting = .unknown
+        if draggingRegion && selectedKind == .text { pdfView?.clearSelection() }
+        selectedBounds=nil; selectedLines=[]; selectedText=nil
+        selectionAnchor=nil; selectedWriting = .unknown
+        forceRectangle=false
         selectedKind = .text; choosingRegion=false; draggingRegion=false
     }
 
@@ -219,6 +269,7 @@ final class WorkspaceState: ObservableObject {
             #endif
             editorAnchor=rect
         }
+        selectedLines=[]; selectedText=nil
         active = page.annotations[a]
         selectedKind=CommentAnchorKind(rawValue:active?.value(forAnnotationKey:ReviewDocument.anchorKindKey) as? String ?? "text") ?? .text
         selectedBounds=active?.bounds
@@ -234,6 +285,28 @@ final class WorkspaceState: ObservableObject {
 }
 
 extension PDFPage {
+    // PDFKit can return the nearest character even in the whitespace around a
+    // slide. Only a drag beginning on an actual glyph should snap to text.
+    func reviewSelection(from start:CGPoint,to end:CGPoint) -> PDFSelection? {
+        // Character indices can omit inferred line breaks. Get the text
+        // ranges from the glyphs themselves before combining the endpoints.
+        func glyph(at point:CGPoint) -> PDFSelection? {
+            let index=characterIndex(at:point)
+            guard index >= 0, index < numberOfCharacters else { return nil }
+            let box=characterBounds(at:index)
+            guard box.contains(point), let hit=selection(for:box.insetBy(dx:-1,dy:-1)),
+                  hit.numberOfTextRanges(on:self)>0,
+                  !(hit.string ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return nil }
+            return hit
+        }
+        guard let first=glyph(at:start) else { return nil }
+        if let last=glyph(at:end) {
+            return selection(for:NSUnionRange(first.range(at:0,on:self),last.range(at:0,on:self)))
+        }
+        if let rest=selection(from:start,to:end) { first.add(rest) }
+        return first
+    }
+
     func reviewComment(at point:CGPoint) -> PDFAnnotation? {
         annotations.filter {
             $0.value(forAnnotationKey:A3Exporter.sourceIndexKey) != nil && $0.bounds.contains(point)
@@ -289,6 +362,12 @@ final class PDFCoordinator: NSObject {
             guard let view, let clip=event.object as? NSClipView, clip.isDescendant(of:view) else { return }
             DispatchQueue.main.async { self?.captureSelection(view) }
         })
+        #else
+        view.onCommentSelection = { [weak self,weak view] selection in
+            guard let state=self?.state,let view,!state.choosingRegion,
+                  state.captureText(selection,in:view) else { return }
+            state.beginComment()
+        }
         #endif
         for name in [Notification.Name.PDFViewSelectionChanged, .PDFViewScaleChanged] {
             tokens.append(NotificationCenter.default.addObserver(forName:name, object:view, queue:.main) { [weak self, weak view] _ in
@@ -300,36 +379,14 @@ final class PDFCoordinator: NSObject {
         }
     }
     func captureSelection(_ view: ReviewPDFView) {
-        guard !state.editing, view.document === state.rendered?.pdf else { return }
+        guard !state.editing, !state.choosingRegion, !state.draggingRegion,
+              view.document === state.rendered?.pdf else { return }
+        if let selection=view.currentSelection, state.captureText(selection,in:view) { return }
         if state.selectedKind != .text {
-            if (view.currentSelection?.string ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
-                state.refreshRegionAnchor(view); return
-            }
-            state.selectedKind = .text
-            state.choosingRegion=false
+            state.refreshSelectionAnchor(view)
+        } else if state.selectedBounds != nil {
+            state.clearSelection()
         }
-        guard !state.choosingRegion else { return }
-        guard let selection=view.currentSelection, !(selection.string ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
-              let page=selection.pages.first,
-              let index=view.document?.index(for:page), let sheet=state.rendered?.sheets[safe:index] else {
-            state.selectedBounds=nil; state.selectionAnchor=nil; state.selectedWriting = .unknown
-            return
-        }
-        let selected=selection.bounds(for:page).intersection(sheet.target)
-        guard !selected.isNull, !selected.isEmpty else {
-            state.selectedBounds=nil; state.selectionAnchor=nil; state.selectedWriting = .unknown
-            return
-        }
-        let original=selected.applying(sheet.transform.inverted())
-        var anchor=view.convert(selected,from:page)
-        #if os(macOS)
-        if !view.isFlipped { anchor.origin.y=view.bounds.height-anchor.maxY }
-        #endif
-        state.pageIndex=index
-        state.selectedKind = .text
-        state.selectedBounds=original
-        state.selectionAnchor=anchor
-        state.selectedWriting=state.source?.pdf.page(at:sheet.sourcePage).map { WritingDirection.infer(page:$0,bounds:original) } ?? .unknown
     }
     deinit { tokens.forEach(NotificationCenter.default.removeObserver) }
 }
@@ -437,6 +494,33 @@ final class ReviewPDFView: PDFView {
 #else
 final class ReviewPDFView: PDFView {
     var onHit: ((PDFAnnotation) -> Void)?
+    var onCommentSelection: ((PDFSelection) -> Void)?
+
+    override func buildMenu(with builder: UIMenuBuilder) {
+        super.buildMenu(with:builder)
+        guard builder.system == .context, let selection=currentSelection?.copy() as? PDFSelection,
+              !(selection.string ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
+        let add=UIAction(title:"コメントを追加",image:UIImage(systemName:"plus.bubble")) { [weak self] _ in
+            self?.onCommentSelection?(selection)
+        }
+        builder.insertChild(UIMenu(options:.displayInline,children:[add]),atStartOfMenu:.root)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // PDFKit can apply its text beam across an entire page. Keep the system
+        // pointer on the paper, leaving input fields and toolbar controls alone.
+        useSystemPointer(in:self)
+    }
+
+    private func useSystemPointer(in view:UIView) {
+        guard !(view is UIControl), !(view is UITextView) else { return }
+        for case let pointer as UIPointerInteraction in view.interactions where pointer.isEnabled {
+            pointer.isEnabled=false
+        }
+        for child in view.subviews { useSystemPointer(in:child) }
+    }
+
     func installTap() {
         let tap = UITapGestureRecognizer(target: self, action: #selector(hitComment(_:)))
         tap.cancelsTouchesInView = false; tap.delegate = self; addGestureRecognizer(tap)

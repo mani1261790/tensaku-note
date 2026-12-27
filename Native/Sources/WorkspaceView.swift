@@ -43,7 +43,7 @@ struct WorkspaceView: View {
             #endif
             .overlay(alignment:.bottom) {
                 if state.choosingRegion && !state.draggingRegion {
-                    RegionHint(cancel:state.clearSelection)
+                    RegionHint(forceRectangle:$state.forceRectangle,cancel:state.clearSelection)
                         .padding(.bottom,16)
                 }
             }
@@ -147,7 +147,7 @@ struct WorkspaceView: View {
         if state.choosingRegion { return "範囲指定をやめる（Esc）" }
         if state.selectedBounds != nil { return "選択部分にコメントを追加（⌘⇧M）" }
         #if os(iOS)
-        return "タップで一点、ドラッグで範囲を指定してコメントを追加"
+        return "文字や図をドラッグ、または一点をタップしてコメントを追加"
         #else
         return "コメントを追加（⌘⇧M）\nクリックで一点、ドラッグで範囲を指定"
         #endif
@@ -214,13 +214,13 @@ struct WorkspaceView: View {
     }
 
     private var editor: some View {
-        AnnotationEditor(annotation:state.active,detected:state.active.flatMap { note in page.map { document.sourceWriting(of:note,on:$0) } } ?? state.selectedWriting,placement:state.active.map{document.placement(of:$0)} ?? "auto",
+        AnnotationEditor(annotation:state.active,selectedText:state.selectedText,detected:state.active.flatMap { note in page.map { document.sourceWriting(of:note,on:$0) } } ?? state.selectedWriting,placement:state.active.map{document.placement(of:$0)} ?? "auto",
                          onCancel:state.endEditing,onApply:apply,onDelete:delete)
             .presentationCompactAdaptation(.sheet)
     }
     private func apply(text: String,color: Color,placement: String,sourceWriting:WritingDirection,commentWriting:String) {
         guard let page else { return }
-        let annotation=state.active ?? document.add(on:page,side:placement,selection:state.selectedBounds,kind:state.selectedKind)
+        let annotation=state.active ?? document.add(on:page,side:placement,selection:state.selectedBounds,kind:state.selectedKind,lines:state.selectedLines)
         annotation.setValue(sourceWriting.rawValue,forAnnotationKey:ReviewDocument.writingKey)
         annotation.setValue(commentWriting,forAnnotationKey:ReviewDocument.commentWritingKey)
         annotation.contents=text
@@ -249,6 +249,7 @@ private struct SelectionAction: View {
         }
         .editorButtonStyle(prominent:true)
         .labelStyle(.iconOnly)
+        .accessibilityIdentifier("commentSelection")
         .help("選択部分にコメントを追加（⌘⇧M）")
         .opacity(ready ? 1 : 0)
         .allowsHitTesting(ready)
@@ -286,6 +287,7 @@ private struct TouchRegionLayer: View {
 #endif
 
 private struct RegionHint: View {
+    @Binding var forceRectangle:Bool
     let cancel: () -> Void
     var body: some View {
         if #available(macOS 26.0,iOS 26.0,*) {
@@ -296,11 +298,20 @@ private struct RegionHint: View {
     }
     private var content: some View {
         HStack(spacing:10) {
-            Image(systemName:"rectangle.dashed").accessibilityHidden(true)
             #if os(iOS)
-            Text("タップで一点、ドラッグで範囲を指定").font(.callout)
+            Picker("ドラッグの対象",selection:$forceRectangle) {
+                Text("自動").tag(false)
+                Text("四角").tag(true)
+            }
+            .pickerStyle(.segmented).frame(width:128)
+            ViewThatFits(in:.horizontal) {
+                Text(forceRectangle ? "タップで一点、ドラッグで四角を指定" : "文字や図をドラッグ、タップで一点を指定")
+                    .font(.callout).fixedSize()
+                Image(systemName:forceRectangle ? "rectangle.dashed" : "selection.pin.in.out")
+            }
             let size:CGFloat=44
             #else
+            Image(systemName:"rectangle.dashed").accessibilityHidden(true)
             Text("ドラッグで範囲を、クリックで一点を指定")
             let size:CGFloat=24
             #endif
@@ -315,6 +326,7 @@ private struct RegionHint: View {
 
 private struct AnnotationEditor: View {
     let isExisting: Bool
+    private let selectedText:String?
     private let sourceWriting:WritingDirection
     private let initialText:String
     private let initialColor:Color
@@ -333,9 +345,10 @@ private struct AnnotationEditor: View {
     @State private var confirmingDelete=false
     @FocusState private var textFocused: Bool
 
-    init(annotation:PDFAnnotation?,detected:WritingDirection,placement:String,onCancel:@escaping ()->Void,
+    init(annotation:PDFAnnotation?,selectedText:String?,detected:WritingDirection,placement:String,onCancel:@escaping ()->Void,
          onApply:@escaping (String,Color,String,WritingDirection,String)->Void,onDelete:@escaping ()->Void) {
         isExisting=annotation != nil
+        self.selectedText=selectedText
         sourceWriting=detected
         initialWriting=annotation?.value(forAnnotationKey:ReviewDocument.commentWritingKey) as? String ?? "auto"
         initialPlacement=placement
@@ -520,6 +533,13 @@ private struct AnnotationEditor: View {
     private var content: some View {
         NavigationStack {
             VStack(spacing:8) {
+                if let selectedText {
+                    Text(verbatim:selectedText)
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .lineLimit(2).truncationMode(.middle)
+                        .frame(maxWidth:.infinity,alignment:.leading)
+                        .accessibilityIdentifier("selectedText")
+                }
                 input
                     .frame(minHeight:88)
                     .padding(8)

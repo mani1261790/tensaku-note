@@ -8,6 +8,45 @@ final class PadInteractions: XCTestCase {
         add(shot)
     }
 
+    @MainActor func testAnnotateText() {
+        continueAfterFailure=false
+        XCUIDevice.shared.orientation = .portrait
+        let app=XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
+        app.launch()
+        let add=app.buttons["addAnnotation"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout:20))
+        // PDFKit can scroll as the keyboard and large navigation title change.
+        // Resolve the heading again after editing instead of tapping the old screen position.
+        let heading=app.staticTexts["地域イベントの参加者数"].firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout:12))
+        func headingPoint(_ fraction:CGFloat) -> XCUICoordinate {
+            let frame=heading.frame
+            return app.coordinate(withNormalizedOffset:.zero).withOffset(
+                CGVector(dx:frame.minX+frame.width*fraction,dy:frame.midY))
+        }
+        let start=headingPoint(0.24)
+        let end=headingPoint(0.525)
+        add.tap()
+        XCTAssertTrue(app.buttons["stopRegion"].firstMatch.waitForExistence(timeout:12))
+        start.press(forDuration:0.2,thenDragTo:end)
+        let quote=app.staticTexts["selectedText"].firstMatch
+        XCTAssertTrue(quote.waitForExistence(timeout:12))
+        XCTAssertEqual(quote.label,"イベント")
+        let input=app.textViews["コメント本文"].firstMatch
+        input.tap()
+        input.typeText("Check wording.")
+        app.buttons["applyAnnotation"].firstMatch.tap()
+        XCTAssertTrue(input.waitForNonExistence(timeout:12))
+        capture("iPad-text-underline")
+        XCTAssertTrue(heading.waitForExistence(timeout:12))
+        headingPoint(0.38).tap()
+        XCTAssertTrue(input.waitForExistence(timeout:12))
+        XCTAssertEqual(input.value as? String,"Check wording.")
+        app.buttons["cancelAnnotation"].firstMatch.tap()
+        XCTAssertTrue(input.waitForNonExistence(timeout:12))
+    }
+
     @MainActor func testAnnotateChart() {
         continueAfterFailure = false
         let app = XCUIApplication()

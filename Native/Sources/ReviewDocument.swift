@@ -120,13 +120,26 @@ final class ReviewDocument: ReferenceFileDocument {
     }
 
     @discardableResult
-    func add(on page: PDFPage, side: String = "auto", selection: CGRect?, kind: CommentAnchorKind = .text) -> PDFAnnotation {
+    func add(on page: PDFPage, side: String = "auto", selection: CGRect?, kind: CommentAnchorKind = .text, lines: [CGRect] = []) -> PDFAnnotation {
         let bounds = page.bounds(for: .cropBox)
         let region = selection?.intersection(bounds)
         let hasSelection = region != nil && !region!.isEmpty && !region!.isNull
         let rect = hasSelection ? region! : CGRect(x: side == "left" ? bounds.minX+40 : side == "right" ? bounds.maxX-64 : bounds.midX-12,
                                                    y: bounds.midY, width: 24, height: 24)
         let annotation = PDFAnnotation(bounds: rect, forType: hasSelection ? (kind == .text ? .underline : .square) : .text, withProperties: nil)
+        if hasSelection && kind == .text && !lines.isEmpty {
+            annotation.quadrilateralPoints = lines.flatMap { line -> [NSValue] in
+                let r=line.offsetBy(dx:-rect.minX,dy:-rect.minY)
+                return [CGPoint(x:r.minX,y:r.maxY),CGPoint(x:r.maxX,y:r.maxY),
+                        CGPoint(x:r.minX,y:r.minY),CGPoint(x:r.maxX,y:r.minY)].map {
+                    #if os(macOS)
+                    NSValue(point:$0)
+                    #else
+                    NSValue(cgPoint:$0)
+                    #endif
+                }
+            }
+        }
         annotation.setValue(kind.rawValue,forAnnotationKey:Self.anchorKindKey)
         if kind != .text { let border=PDFBorder(); border.lineWidth=0; annotation.border=border }
         annotation.contents = ""
@@ -137,6 +150,24 @@ final class ReviewDocument: ReferenceFileDocument {
         page.addAnnotation(annotation)
         changed()
         return annotation
+    }
+}
+
+extension PDFAnnotation {
+    // PDFKit stores each markup quad relative to the annotation origin.
+    var reviewLines: [CGRect] {
+        guard let quads=quadrilateralPoints, !quads.isEmpty, quads.count.isMultiple(of:4) else { return [bounds] }
+        return stride(from:0,to:quads.count,by:4).map { start in
+            let rect=quads[start..<start+4].reduce(CGRect.null) { box,value in
+                #if os(macOS)
+                let point=value.pointValue
+                #else
+                let point=value.cgPointValue
+                #endif
+                return box.union(CGRect(origin:point,size:.zero))
+            }
+            return rect.offsetBy(dx:bounds.minX,dy:bounds.minY)
+        }
     }
 }
 

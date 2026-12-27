@@ -2,7 +2,7 @@
 
 ## アイコン
 
-`Native/Resources/AppIcon.icon` をIcon Composerで開いて編集する。紙・文字の行・添削線の三層。Xcodeが現行OSのLiquid Glassアイコンと旧OS用画像を生成する。
+Mac版とiPad版は `Native/Resources/AppIcon.icon` を共有する。Icon Composerで「ひと筆」のペン軸（Lacquer）、ペン先（Nib）、朱線（Ink）を編集できる。紙の輪郭は描かず、背景全体を原稿に見立てる。Xcodeが現行OSのLiquid Glassアイコンと旧OS用画像を生成する。
 
 Icon Composer付属CLIでDefault / DarkをPNGへ書き出して確認できる。
 

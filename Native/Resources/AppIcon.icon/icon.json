@@ -1,61 +1,89 @@
 {
   "fill": {
-    "automatic-gradient": "srgb:0.78,0.84,0.87,1.0"
+    "automatic-gradient": "srgb:0.9882,0.9804,0.9529,1.0"
   },
   "groups": [
     {
-      "name": "Review",
+      "name": "Lacquer",
       "layers": [
         {
-          "image-name": "03-Review.svg",
-          "name": "Review"
+          "name": "Lacquer",
+          "image-name-specializations": [
+            {
+              "value": "Lacquer.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "Lacquer-tinted.svg"
+            }
+          ]
         }
       ],
       "shadow": {
         "kind": "neutral",
-        "opacity": 0.05
+        "opacity": 0.27
       },
       "translucency": {
         "enabled": true,
-        "value": 0.04
+        "value": 0.025
       },
       "specular": true
     },
     {
-      "name": "Lines",
+      "name": "Nib",
       "layers": [
         {
-          "image-name": "02-Lines.svg",
-          "name": "Lines"
+          "name": "Nib",
+          "image-name-specializations": [
+            {
+              "value": "Nib.svg"
+            },
+            {
+              "appearance": "dark",
+              "value": "Nib-dark.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "Nib-tinted.svg"
+            }
+          ]
         }
       ],
       "shadow": {
         "kind": "neutral",
-        "opacity": 0.05
+        "opacity": 0.17
       },
       "translucency": {
         "enabled": true,
-        "value": 0.04
+        "value": 0.03
       },
       "specular": true
     },
     {
-      "name": "Paper",
+      "name": "Ink",
       "layers": [
         {
-          "image-name": "01-Paper.svg",
-          "name": "Paper"
+          "name": "Ink",
+          "image-name-specializations": [
+            {
+              "value": "Ink.svg"
+            },
+            {
+              "appearance": "tinted",
+              "value": "Ink-tinted.svg"
+            }
+          ]
         }
       ],
       "shadow": {
         "kind": "neutral",
-        "opacity": 0.12
+        "opacity": 0.02
       },
       "translucency": {
         "enabled": true,
-        "value": 0.12
+        "value": 0.02
       },
-      "specular": true
+      "specular": false
     }
   ],
   "supported-platforms": {

@@ -61,6 +61,16 @@ struct A3Exporter {
         return data
     }
 
+    private static func underline(_ lines:[CGRect],vertical:Bool,transform:CGAffineTransform,context:CGContext) {
+        for line in lines {
+            let start=CGPoint(x:vertical ? line.maxX : line.minX,y:line.minY)
+            let end=CGPoint(x:line.maxX,y:vertical ? line.maxY : line.minY)
+            context.move(to:start.applying(transform))
+            context.addLine(to:end.applying(transform))
+        }
+        context.strokePath()
+    }
+
     // Editing view: original page size, selectable vector content and small marks.
     // It never enters the export path and never changes the source PDF.
     static func renderOriginal(_ document:ReviewDocument) throws -> Rendered {
@@ -92,9 +102,7 @@ struct A3Exporter {
                 context.setStrokeColor(color);context.setLineWidth(0.8)
                 if kind == .text {
                     let vertical=document.sourceWriting(of:note,on:page).vertical
-                    let a=CGPoint(x:vertical ? note.bounds.maxX : note.bounds.minX,y:note.bounds.minY)
-                    let b=CGPoint(x:note.bounds.maxX,y:vertical ? note.bounds.maxY : note.bounds.minY)
-                    context.move(to:a.applying(transform));context.addLine(to:b.applying(transform));context.strokePath()
+                    underline(note.reviewLines,vertical:vertical,transform:transform,context:context)
                 }
                 // A small bubble stays discoverable when the margin text is hidden.
                 let point=kind == .point ? anchor.center : CGPoint(x:anchor.maxX+7,y:anchor.midY)
@@ -103,7 +111,9 @@ struct A3Exporter {
                 context.setFillColor(CGColor(gray:1,alpha:0.94));context.fillEllipse(in:mark);context.strokeEllipse(in:mark)
                 context.setFillColor(color)
                 for dx in [-2.5,0.0,2.5] { context.fillEllipse(in:CGRect(x:x+dx-0.6,y:y-0.6,width:1.2,height:1.2)) }
-                hits.append((index,anchor.insetBy(dx:-2,dy:-3),note,sourceIndex))
+                for rect in kind == .text ? note.reviewLines : [note.bounds] {
+                    hits.append((index,rect.applying(transform).insetBy(dx:-2,dy:-3),note,sourceIndex))
+                }
                 hits.append((index,mark.insetBy(dx:-3,dy:-3),note,sourceIndex))
             }
             context.endPDFPage()
@@ -235,9 +245,7 @@ struct A3Exporter {
                     let band=edge == "top" || edge == "bottom"
                     let marker=band ? CGPoint(x:anchor.midX,y:edge == "top" ? target.maxY-7 : target.minY+7) : CGPoint(x:edge == "left" ? target.minX+7 : target.maxX-7,y:anchor.midY)
                     if kind == .text {
-                        let a=sourceWriting.vertical ? CGPoint(x:note.bounds.maxX,y:note.bounds.minY) : CGPoint(x:note.bounds.minX,y:note.bounds.minY)
-                        let b=sourceWriting.vertical ? CGPoint(x:note.bounds.maxX,y:note.bounds.maxY) : CGPoint(x:note.bounds.maxX,y:note.bounds.minY)
-                        context.move(to:a.applying(transform));context.addLine(to:b.applying(transform));context.strokePath()
+                        underline(note.reviewLines,vertical:sourceWriting.vertical,transform:transform,context:context)
                     } else {
                         // The selection rectangle is only an editing affordance. On paper,
                         // a dot and leader identify the figure without enclosing it.
@@ -267,7 +275,9 @@ struct A3Exporter {
                     CommentTypesetter.draw(item.text,direction:item.direction,rect:CGRect(x:item.direction.vertical ? box.minX : box.minX+22,y:box.minY,width:box.width-22,height:box.height-4),color:color,context:context)
                     let sourceIndex=page.annotations.firstIndex(of:note)!
                     notes.append((outputIndex,box,note,pageIndex,sourceIndex))
-                    notes.append((outputIndex,anchor.insetBy(dx:-2,dy:-3),note,pageIndex,sourceIndex))
+                    for rect in kind == .text ? note.reviewLines : [note.bounds] {
+                        notes.append((outputIndex,rect.applying(transform).insetBy(dx:-2,dy:-3),note,pageIndex,sourceIndex))
+                    }
                 }
                 text("\(pageIndex+1) / \(document.pdf.pageCount)",x:pageSize.width-50,top:pageSize.height-20,fontSize:8,pageHeight:pageSize.height,context:context)
                 context.endPDFPage()
