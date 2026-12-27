@@ -56,6 +56,41 @@ final class WorkspaceState: ObservableObject {
         pdfView?.clearSelection()
     }
 
+    // Hover and press must agree. Once pressed, keep the starting page and
+    // tool even if the drag crosses a caption or the edge of the paper.
+    func dragTarget(at point:CGPoint) -> (page:PDFPage, glyph:CGRect?)? {
+        guard !editing, let view=pdfView, view.document === rendered?.pdf,
+              let page=view.page(for:point,nearest:false),
+              let index=view.document?.index(for:page),
+              let sheet=rendered?.sheets[safe:index] else { return nil }
+        let location=view.convert(point,to:page)
+        guard sheet.target.contains(location) else { return nil }
+        return (page, page.reviewGlyph(at:location)?.bounds(for:page))
+    }
+
+    func beginAreaDrag() {
+        let explicit=choosingRegion
+        clearSelection()
+        choosingRegion=explicit
+        draggingRegion=true
+        pdfView?.clearSelection()
+    }
+
+    func dragArea(on page:PDFPage, from start:CGPoint, to end:CGPoint, finished:Bool) {
+        guard draggingRegion, let view=pdfView, page.document === view.document else { return }
+        let a=view.convert(start,to:page), b=view.convert(end,to:page)
+        selectShape(in:view,on:page,from:a,to:b,point:false,finished:finished)
+    }
+
+    private func selectShape(in view:PDFView,on page:PDFPage,from a:CGPoint,to b:CGPoint,point:Bool,finished:Bool) {
+        let radius=5/max(view.scaleFactor,0.01)
+        let rect=point ? CGRect(x:a.x-radius,y:a.y-radius,width:radius*2,height:radius*2)
+            : CGRect(x:min(a.x,b.x),y:min(a.y,b.y),width:max(0.1,abs(a.x-b.x)),height:max(0.1,abs(a.y-b.y)))
+        draggingRegion = !finished
+        captureRegion(view,page:page,rect:rect,kind:point ? .point : .area)
+        if finished && selectedBounds != nil { beginComment() }
+    }
+
     // The touch overlay and PDFView share local coordinates. Always use the
     // starting page, even if a drag crosses the gap to the next page.
     func selectRegion(from start:CGPoint, to end:CGPoint, finished:Bool) {
@@ -76,12 +111,7 @@ final class WorkspaceState: ObservableObject {
             return
         }
         if selectedKind == .text && !selectedLines.isEmpty { view.clearSelection() }
-        let radius=5/max(view.scaleFactor,0.01)
-        let rect=point ? CGRect(x:a.x-radius,y:a.y-radius,width:radius*2,height:radius*2)
-            : CGRect(x:min(a.x,b.x),y:min(a.y,b.y),width:max(0.1,abs(a.x-b.x)),height:max(0.1,abs(a.y-b.y)))
-        draggingRegion = !finished
-        captureRegion(view,page:page,rect:rect,kind:point ? .point : .area)
-        if finished && selectedBounds != nil { beginComment() }
+        selectShape(in:view,on:page,from:a,to:b,point:point,finished:finished)
     }
 
     @discardableResult
@@ -287,20 +317,20 @@ final class WorkspaceState: ObservableObject {
 extension PDFPage {
     // PDFKit can return the nearest character even in the whitespace around a
     // slide. Only a drag beginning on an actual glyph should snap to text.
+    func reviewGlyph(at point:CGPoint) -> PDFSelection? {
+        let index=characterIndex(at:point)
+        guard index >= 0, index < numberOfCharacters else { return nil }
+        let box=characterBounds(at:index)
+        guard box.contains(point), let hit=selection(for:box.insetBy(dx:-1,dy:-1)),
+              hit.numberOfTextRanges(on:self)>0,
+              !(hit.string ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return nil }
+        return hit
+    }
     func reviewSelection(from start:CGPoint,to end:CGPoint) -> PDFSelection? {
         // Character indices can omit inferred line breaks. Get the text
         // ranges from the glyphs themselves before combining the endpoints.
-        func glyph(at point:CGPoint) -> PDFSelection? {
-            let index=characterIndex(at:point)
-            guard index >= 0, index < numberOfCharacters else { return nil }
-            let box=characterBounds(at:index)
-            guard box.contains(point), let hit=selection(for:box.insetBy(dx:-1,dy:-1)),
-                  hit.numberOfTextRanges(on:self)>0,
-                  !(hit.string ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return nil }
-            return hit
-        }
-        guard let first=glyph(at:start) else { return nil }
-        if let last=glyph(at:end) {
+        guard let first=reviewGlyph(at:start) else { return nil }
+        if let last=reviewGlyph(at:end) {
             return selection(for:NSUnionRange(first.range(at:0,on:self),last.range(at:0,on:self)))
         }
         if let rest=selection(from:start,to:end) { first.add(rest) }
@@ -321,6 +351,9 @@ extension Array {
 final class PDFCoordinator: NSObject {
     let state: WorkspaceState
     var tokens: [NSObjectProtocol] = []
+    #if os(iOS)
+    private var areaStart: (page:PDFPage, point:CGPoint)?
+    #endif
     init(state: WorkspaceState) { self.state = state }
     func connect(_ view: ReviewPDFView) {
         state.pdfView = view
@@ -336,22 +369,7 @@ final class PDFCoordinator: NSObject {
             }
         })
         #if os(macOS)
-        view.sourceBounds = { [weak self, weak view] page in
-            guard let self,let view,let index=view.document?.index(for:page) else { return nil }
-            return self.state.rendered?.sheets[safe:index]?.target
-        }
-        view.onRegion = { [weak self, weak view] page,rect,kind,open in
-            guard let self,let view else { return }
-            self.state.captureRegion(view,page:page,rect:rect,kind:kind)
-            if open && self.state.selectedBounds != nil { self.state.beginComment() }
-        }
-        view.onCancelRegion = { [weak self] in self?.state.clearSelection() }
-        view.onBeginRegion = { [weak self] in
-            guard let state=self?.state else { return }
-            let mode=state.choosingRegion
-            state.clearSelection(); state.choosingRegion=mode; state.draggingRegion=true
-        }
-        view.onEndRegion = { [weak self] in self?.state.draggingRegion=false }
+        view.workspace=state
         view.onAddComment = { [weak self, weak view] in
             guard let self, let view else { return }
             self.captureSelection(view)
@@ -363,6 +381,7 @@ final class PDFCoordinator: NSObject {
             DispatchQueue.main.async { self?.captureSelection(view) }
         })
         #else
+        view.installPointer(delegate:self)
         view.onCommentSelection = { [weak self,weak view] selection in
             guard let state=self?.state,let view,!state.choosingRegion,
                   state.captureText(selection,in:view) else { return }
@@ -408,12 +427,7 @@ final class ReviewPDFView: PDFView {
     }
     @objc private func addSelectionComment() { onAddComment?() }
     var choosingRegion=false
-    var editingAnnotation=false
-    var sourceBounds: ((PDFPage)->CGRect?)?
-    var onRegion: ((PDFPage,CGRect,CommentAnchorKind,Bool)->Void)?
-    var onCancelRegion: (() -> Void)?
-    var onBeginRegion: (() -> Void)?
-    var onEndRegion: (() -> Void)?
+    weak var workspace:WorkspaceState?
     private var down: CGPoint?
     private var regionPage: PDFPage?
     private var regionWasExplicit=false
@@ -423,75 +437,127 @@ final class ReviewPDFView: PDFView {
         super.resetCursorRects()
         if choosingRegion { addCursorRect(bounds,cursor:.crosshair) }
     }
-    private func isText(at point:CGPoint,on page:PDFPage)->Bool {
-        let index=page.characterIndex(at:convert(point,to:page))
-        guard index >= 0,index < page.numberOfCharacters else { return false }
-        let glyph=convert(page.characterBounds(at:index),from:page).insetBy(dx:-3,dy:-3)
-        return glyph.contains(point)
-    }
-    private func regionRect(from start:CGPoint,to end:CGPoint,on page:PDFPage)->CGRect {
-        let a=convert(start,to:page),b=convert(end,to:page)
-        return CGRect(x:min(a.x,b.x),y:min(a.y,b.y),width:max(0.1,abs(a.x-b.x)),height:max(0.1,abs(a.y-b.y)))
+    override func setCursorFor(_ area:PDFAreaOfInterest) {
+        guard let window, let target=workspace?.dragTarget(at:convert(window.mouseLocationOutsideOfEventStream,from:nil)) else {
+            super.setCursorFor(area)
+            return
+        }
+        if choosingRegion || regionPage != nil || target.glyph == nil { NSCursor.crosshair.set() }
+        else { NSCursor.iBeam.set() }
     }
     func installTap() {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown,.leftMouseDragged,.leftMouseUp,.keyDown]) { [weak self] event in
-            guard let self,event.window === self.window,!self.editingAnnotation else { return event }
+            guard let self,event.window === self.window,let state=self.workspace,!state.editing else { return event }
             if event.type == .keyDown {
                 if event.keyCode == 53 {
-                    self.regionPage=nil;self.down=nil;self.onCancelRegion?()
+                    self.regionPage=nil;self.down=nil;state.clearSelection()
                     self.clearSelection()
                 }
                 return event
             }
-            let point=self.convert(event.locationInWindow,from:nil)
             if event.type == .leftMouseDown {
-                self.down=nil;self.didDrag=false;self.regionPage=nil
+                self.down=nil; self.regionPage=nil
                 guard let content=self.window?.contentView,
                       let hit=content.hitTest(content.convert(event.locationInWindow,from:nil)),
-                      hit === self || hit.isDescendant(of:self) else { return event }
-                self.down=point
-                guard self.bounds.contains(point),let page=self.page(for:point,nearest:false),
-                      let target=self.sourceBounds?(page),target.contains(self.convert(point,to:page)) else { return event }
-                if self.choosingRegion || !self.isText(at:point,on:page) {
-                    self.regionPage=page;self.regionWasExplicit=self.choosingRegion
-                    self.onBeginRegion?()
-                    self.choosingRegion=self.regionWasExplicit
-                    self.clearSelection()
-                    return nil
-                }
-                self.onCancelRegion?()
-                return event
+                      !(hit is NSScroller), hit === self || hit.isDescendant(of:self) else { return event }
             }
-            if let start=self.down,let page=self.regionPage {
-                if event.type == .leftMouseDragged {
-                    if hypot(point.x-start.x,point.y-start.y)>6 {
-                        self.didDrag=true
-                        self.onRegion?(page,self.regionRect(from:start,to:point,on:page),.area,false)
-                    }
-                    return nil
-                }
-                if event.type == .leftMouseUp {
-                    self.regionPage=nil;self.down=nil
-                    self.onEndRegion?()
-                    if self.didDrag {
-                        self.onRegion?(page,self.regionRect(from:start,to:point,on:page),.area,self.regionWasExplicit)
-                    } else if self.regionWasExplicit {
-                        let p=self.convert(point,to:page),size=8/max(self.scaleFactor,0.01)
-                        self.onRegion?(page,CGRect(x:p.x-size/2,y:p.y-size/2,width:size,height:size),.point,true)
-                    } else if let note=page.reviewComment(at:self.convert(point,to:page)) { self.onHit?(note) }
-                    return nil
-                }
-            }
-            guard event.type == .leftMouseUp,let start=self.down,hypot(point.x-start.x,point.y-start.y)<4,
-                  self.bounds.contains(point),let page=self.page(for:point,nearest:false),
-                  let note=page.reviewComment(at:self.convert(point,to:page)) else { return event }
-            DispatchQueue.main.async { [weak self] in self?.onHit?(note) }
-            return event
+            let point=self.convert(event.locationInWindow,from:nil)
+            return self.handlePointer(event.type,at:point) ? nil : event
         }
+    }
+
+    // Return true only when the rectangle tool owns the gesture. Pass text
+    // drags through to PDFKit for its native selection and contextual menu.
+    func handlePointer(_ type:NSEvent.EventType, at point:CGPoint) -> Bool {
+        guard let state=workspace, !state.editing else { return false }
+        if type == .leftMouseDown {
+            down=point; didDrag=false; regionPage=nil
+            guard bounds.contains(point), let target=state.dragTarget(at:point) else { return false }
+            if choosingRegion || target.glyph == nil {
+                regionPage=target.page; regionWasExplicit=choosingRegion
+                state.beginAreaDrag()
+                return true
+            }
+            state.clearSelection()
+            return false
+        }
+        guard let start=down else { return false }
+        if let page=regionPage {
+            if type == .leftMouseDragged {
+                if hypot(point.x-start.x,point.y-start.y)>6 {
+                    didDrag=true
+                    state.dragArea(on:page,from:start,to:point,finished:false)
+                }
+                return true
+            }
+            if type == .leftMouseUp {
+                regionPage=nil; down=nil
+                if didDrag || hypot(point.x-start.x,point.y-start.y)>6 {
+                    state.dragArea(on:page,from:start,to:point,finished:true)
+                } else {
+                    state.draggingRegion=false
+                    if regionWasExplicit {
+                        let p=convert(point,to:page),size=8/max(scaleFactor,0.01)
+                        state.captureRegion(self,page:page,rect:CGRect(x:p.x-size/2,y:p.y-size/2,width:size,height:size),kind:.point)
+                        if state.selectedBounds != nil { state.beginComment() }
+                    } else if let note=page.reviewComment(at:convert(point,to:page)) { onHit?(note) }
+                }
+                return true
+            }
+        }
+        guard type == .leftMouseUp else { return false }
+        down=nil
+        if hypot(point.x-start.x,point.y-start.y)<4, bounds.contains(point),
+           let page=page(for:point,nearest:false), let note=page.reviewComment(at:convert(point,to:page)) {
+            DispatchQueue.main.async { [weak self] in self?.onHit?(note) }
+        }
+        return false
     }
     deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
 }
 #else
+extension PDFCoordinator: UIPointerInteractionDelegate, UIGestureRecognizerDelegate {
+    func pointerInteraction(_ interaction:UIPointerInteraction, regionFor request:UIPointerRegionRequest,
+                            defaultRegion:UIPointerRegion) -> UIPointerRegion? {
+        guard !state.choosingRegion, !state.draggingRegion,
+              let target=state.dragTarget(at:request.location), let box=target.glyph,
+              let view=state.pdfView else { return nil }
+        return UIPointerRegion(rect:view.convert(box,from:target.page))
+    }
+
+    func pointerInteraction(_ interaction:UIPointerInteraction, styleFor region:UIPointerRegion) -> UIPointerStyle? {
+        UIPointerStyle(shape:.verticalBeam(length:min(24,region.rect.height)))
+    }
+
+    func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer, shouldReceive touch:UITouch) -> Bool {
+        guard !state.choosingRegion, !state.draggingRegion, let view=state.pdfView else { return false }
+        let point=touch.location(in:view)
+        guard let target=state.dragTarget(at:point), target.glyph == nil else { return false }
+        areaStart=(target.page,point)
+        return true
+    }
+
+    func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,
+                           shouldBeRequiredToFailBy other:UIGestureRecognizer) -> Bool {
+        other is UIPanGestureRecognizer || other is UILongPressGestureRecognizer
+    }
+
+    @objc func dragFigure(_ pan:UIPanGestureRecognizer) {
+        guard let start=areaStart, let view=state.pdfView else { return }
+        switch pan.state {
+        case .began, .changed, .ended:
+            guard start.page.document === view.document, !state.editing, !state.choosingRegion else { return }
+            if pan.state == .began { state.beginAreaDrag() }
+            state.dragArea(on:start.page,from:start.point,to:pan.location(in:view),finished:pan.state == .ended)
+            if pan.state == .ended { areaStart=nil }
+        case .failed, .cancelled:
+            areaStart=nil
+            if state.draggingRegion && !state.choosingRegion { state.clearSelection() }
+        default: break
+        }
+    }
+}
+
 final class ReviewPDFView: PDFView {
     var onHit: ((PDFAnnotation) -> Void)?
     var onCommentSelection: ((PDFSelection) -> Void)?
@@ -506,16 +572,34 @@ final class ReviewPDFView: PDFView {
         builder.insertChild(UIMenu(options:.displayInline,children:[add]),atStartOfMenu:.root)
     }
 
+    private var textPointer:UIPointerInteraction?
+    func installPointer(delegate:PDFCoordinator) {
+        let pointer=UIPointerInteraction(delegate:delegate)
+        textPointer=pointer
+        addInteraction(pointer)
+        let pan=UIPanGestureRecognizer(target:delegate,action:#selector(PDFCoordinator.dragFigure(_:)))
+        pan.delegate=delegate
+        pan.maximumNumberOfTouches=1
+        pan.allowedScrollTypesMask=[]
+        pan.allowedTouchTypes=[UITouch.TouchType.indirectPointer.rawValue, UITouch.TouchType.pencil.rawValue] as [NSNumber]
+        #if IPAD_UI_FIXTURE && targetEnvironment(simulator)
+        // XCUITest emits direct touches, even for a simulated pointer drag.
+        if ProcessInfo.processInfo.arguments.contains("-testPointerDrag") {
+            pan.allowedTouchTypes=[NSNumber(value:UITouch.TouchType.direct.rawValue)]
+        }
+        #endif
+        addGestureRecognizer(pan)
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        // PDFKit can apply its text beam across an entire page. Keep the system
-        // pointer on the paper, leaving input fields and toolbar controls alone.
+        // Replace PDFKit's page-wide beam with the glyph-specific interaction.
         useSystemPointer(in:self)
     }
 
     private func useSystemPointer(in view:UIView) {
         guard !(view is UIControl), !(view is UITextView) else { return }
-        for case let pointer as UIPointerInteraction in view.interactions where pointer.isEnabled {
+        for case let pointer as UIPointerInteraction in view.interactions where pointer !== textPointer && pointer.isEnabled {
             pointer.isEnabled=false
         }
         for child in view.subviews { useSystemPointer(in:child) }
@@ -551,7 +635,6 @@ func configure(_ view: ReviewPDFView, coordinator: PDFCoordinator) {
 }
 func update(_ view: ReviewPDFView, state: WorkspaceState) {
     #if os(macOS)
-    view.editingAnnotation=state.editing
     if view.choosingRegion != state.choosingRegion {
         view.choosingRegion=state.choosingRegion
         view.window?.invalidateCursorRects(for:view)

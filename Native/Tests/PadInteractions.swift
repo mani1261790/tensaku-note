@@ -47,6 +47,29 @@ final class PadInteractions: XCTestCase {
         XCTAssertTrue(input.waitForNonExistence(timeout:12))
     }
 
+    @MainActor func testDirectFigureDrag() {
+        continueAfterFailure=false
+        XCUIDevice.shared.orientation = .portrait
+        let app=XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", "-testPointerDrag"]
+        app.launch()
+        let heading=app.staticTexts["地域イベントの参加者数"].firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout:20))
+        let start=app.coordinate(withNormalizedOffset:CGVector(dx:0.37,dy:0.35))
+        let end=app.coordinate(withNormalizedOffset:CGVector(dx:0.56,dy:0.54))
+        let input=app.textViews["コメント本文"].firstMatch
+        start.tap()
+        XCTAssertFalse(input.exists)
+        start.press(forDuration:0.2,thenDragTo:end)
+        XCTAssertTrue(input.waitForExistence(timeout:12))
+        XCTAssertFalse(app.staticTexts["selectedText"].firstMatch.exists)
+        input.tap()
+        input.typeText("Chart area.")
+        app.buttons["applyAnnotation"].firstMatch.tap()
+        XCTAssertTrue(input.waitForNonExistence(timeout:12))
+        XCTAssertFalse(app.buttons["stopRegion"].firstMatch.exists)
+    }
+
     @MainActor func testAnnotateChart() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -54,12 +77,15 @@ final class PadInteractions: XCTestCase {
         app.launch()
         let addButton = app.buttons["addAnnotation"].firstMatch
         XCTAssertTrue(addButton.waitForExistence(timeout: 20))
-        addButton.tap()
-        XCTAssertTrue(app.buttons["stopRegion"].firstMatch.waitForExistence(timeout: 12))
         let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.37, dy: 0.35))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.56, dy: 0.54))
-        start.press(forDuration: 0.2, thenDragTo: end)
         let input = app.textViews["コメント本文"].firstMatch
+        // A regular finger drag still scrolls instead of adding a comment.
+        start.press(forDuration:0.2,thenDragTo:end)
+        XCTAssertFalse(input.exists)
+        addButton.tap()
+        XCTAssertTrue(app.buttons["stopRegion"].firstMatch.waitForExistence(timeout: 12))
+        start.press(forDuration: 0.2, thenDragTo: end)
         XCTAssertTrue(input.waitForExistence(timeout: 12))
         input.tap()
         input.typeText("Check the scale.")
