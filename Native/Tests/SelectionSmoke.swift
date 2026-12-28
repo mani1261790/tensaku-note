@@ -73,12 +73,29 @@ import PDFKit
             return view.convert(rect.center,from:page)
         }
         let start=center("部"),end=center("途")
+        precondition(view.reviewCursor(at:start) == .iBeam)
+        let button=NSView(frame:CGRect(x:start.x-18,y:start.y-18,width:36,height:36))
+        view.addSubview(button)
+        view.selectionButton=button
+        precondition(view.reviewCursor(at:start) == .pointingHand)
+        precondition(!view.handlePointer(.leftMouseDown,at:start) && !state.draggingRegion)
+        precondition(view.reviewCursor(at:CGPoint(x:button.frame.maxX+1,y:start.y)) != .pointingHand)
+        button.setFrameOrigin(CGPoint(x:start.x+50,y:start.y))
+        precondition(view.reviewCursor(at:start) == .iBeam)
+        precondition(view.reviewCursor(at:button.frame.center) == .pointingHand)
+        button.setFrameOrigin(CGPoint(x:start.x-18,y:start.y-18))
+        button.isHidden=true
+        precondition(view.reviewCursor(at:start) == .iBeam)
+        button.isHidden=false
+        button.removeFromSuperview()
+        precondition(view.reviewCursor(at:start) == .iBeam)
         let outside=view.convert(CGPoint(x:-20,y:50),from:page)
         precondition(state.dragTarget(at:outside) == nil)
         precondition(state.dragTarget(at:start)?.glyph != nil)
         let firstLine=pdf.findString("選択した部分へコメントを追加します。",withOptions:[]).first!.bounds(for:page)
         let blank=view.convert(CGPoint(x:firstLine.minX-1,y:firstLine.midY),from:page)
         let target=state.dragTarget(at:blank)!
+        precondition(view.reviewCursor(at:blank) == .crosshair)
         precondition(target.glyph == nil,"whitespace next to a character should start a rectangle")
         view.setCurrentSelection(pdf.findString("選択",withOptions:[]).first!,animate:false)
         coordinator.captureSelection(view)

@@ -428,6 +428,7 @@ final class ReviewPDFView: PDFView {
     @objc private func addSelectionComment() { onAddComment?() }
     var choosingRegion=false
     weak var workspace:WorkspaceState?
+    weak var selectionButton:NSView?
     private var down: CGPoint?
     private var regionPage: PDFPage?
     private var regionWasExplicit=false
@@ -438,12 +439,24 @@ final class ReviewPDFView: PDFView {
         if choosingRegion { addCursorRect(bounds,cursor:.crosshair) }
     }
     override func setCursorFor(_ area:PDFAreaOfInterest) {
-        guard let window, let target=workspace?.dragTarget(at:convert(window.mouseLocationOutsideOfEventStream,from:nil)) else {
+        guard let window, let cursor=reviewCursor(at:convert(window.mouseLocationOutsideOfEventStream,from:nil)) else {
             super.setCursorFor(area)
             return
         }
-        if choosingRegion || regionPage != nil || target.glyph == nil { NSCursor.crosshair.set() }
-        else { NSCursor.iBeam.set() }
+        cursor.set()
+    }
+
+    private func overSelectionButton(_ point:CGPoint) -> Bool {
+        guard let button=selectionButton, button.window === window, button.superview != nil,
+              !button.isHiddenOrHasHiddenAncestor else { return false }
+        return button.bounds.intersection(button.visibleRect).contains(button.convert(point,from:self))
+    }
+
+    func reviewCursor(at point:CGPoint) -> NSCursor? {
+        // PDFKit may update the cursor beneath the floating SwiftUI button.
+        if overSelectionButton(point) { return .pointingHand }
+        guard let target=workspace?.dragTarget(at:point) else { return nil }
+        return choosingRegion || regionPage != nil || target.glyph == nil ? .crosshair : .iBeam
     }
     func installTap() {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown,.leftMouseDragged,.leftMouseUp,.keyDown]) { [weak self] event in
@@ -457,8 +470,10 @@ final class ReviewPDFView: PDFView {
             }
             if event.type == .leftMouseDown {
                 self.down=nil; self.regionPage=nil
+                // hitTest expects the superview's coordinates. The SwiftUI
+                // content view can be flipped relative to the window.
                 guard let content=self.window?.contentView,
-                      let hit=content.hitTest(content.convert(event.locationInWindow,from:nil)),
+                      let hit=content.hitTest(content.superview?.convert(event.locationInWindow,from:nil) ?? event.locationInWindow),
                       !(hit is NSScroller), hit === self || hit.isDescendant(of:self) else { return event }
             }
             let point=self.convert(event.locationInWindow,from:nil)
@@ -471,6 +486,7 @@ final class ReviewPDFView: PDFView {
     func handlePointer(_ type:NSEvent.EventType, at point:CGPoint) -> Bool {
         guard let state=workspace, !state.editing else { return false }
         if type == .leftMouseDown {
+            if overSelectionButton(point) { return false }
             down=point; didDrag=false; regionPage=nil
             guard bounds.contains(point), let target=state.dragTarget(at:point) else { return false }
             if choosingRegion || target.glyph == nil {
@@ -666,7 +682,12 @@ func update(_ view: ReviewPDFView, state: WorkspaceState) {
         if fit && view.bounds.width > 100 {
             WorkspaceState.fit(view,page:page,margins:margins,scale:resumeScale)
         }
-        if let location {
+        // A source destination starts inside the paper. Applying it at overview
+        // scale would scroll the leading margin out of view, even after edits.
+        let paper=view.convert(page.bounds(for:.cropBox),from:page)
+        if margins && paper.width <= view.bounds.width && paper.height <= view.bounds.height {
+            view.go(to:page)
+        } else if let location {
             view.go(to:PDFDestination(page:page,at:location.applying(sheet.transform)))
         } else {
             let bounds=page.bounds(for:.cropBox)

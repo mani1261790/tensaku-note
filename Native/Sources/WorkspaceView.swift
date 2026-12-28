@@ -29,7 +29,7 @@ struct WorkspaceView: View {
                     if let anchor=state.selectionAnchor, state.selectedBounds != nil,
                        !state.editing, !state.draggingRegion, !state.choosingRegion,
                        let position=state.actionPosition(for:anchor,in:geometry.size) {
-                        SelectionAction(action:state.beginComment)
+                        SelectionAction(state:state)
                             .position(position)
                     }
                 }
@@ -238,11 +238,11 @@ struct WorkspaceView: View {
 }
 
 private struct SelectionAction: View {
-    let action: () -> Void
+    let state: WorkspaceState
     @State private var ready = false
 
     var body: some View {
-        Button(action:action) {
+        Button(action:state.beginComment) {
             Label("選択部分にコメントを追加",systemImage:"plus.bubble")
                 .font(.system(size:17,weight:.medium))
                 .frame(width:28,height:28)
@@ -251,6 +251,17 @@ private struct SelectionAction: View {
         .labelStyle(.iconOnly)
         .accessibilityIdentifier("commentSelection")
         .help("選択部分にコメントを追加（⌘⇧M）")
+        #if os(macOS)
+        .background {
+            if ready {
+                SelectionCursor(canvas:state.pdfView as? ReviewPDFView)
+                    .allowsHitTesting(false)
+            }
+        }
+        #else
+        .contentShape(.hoverEffect,Circle())
+        .hoverEffect(.highlight)
+        #endif
         .opacity(ready ? 1 : 0)
         .allowsHitTesting(ready)
         .task {
@@ -264,6 +275,28 @@ private struct SelectionAction: View {
         }
     }
 }
+
+#if os(macOS)
+// AppKit manages entry and exit even if the popover replaces the button
+// while the pointer is stationary. The SwiftUI button keeps the click.
+private struct SelectionCursor: NSViewRepresentable {
+    let canvas: ReviewPDFView?
+
+    final class CursorView: NSView {
+        override func resetCursorRects() {
+            super.resetCursorRects()
+            let rect=bounds.intersection(visibleRect)
+            if !rect.isEmpty { addCursorRect(rect,cursor:.pointingHand) }
+        }
+        override func hitTest(_ point:NSPoint) -> NSView? { nil }
+    }
+
+    func makeNSView(context:Context) -> CursorView { CursorView() }
+    func updateNSView(_ view:CursorView,context:Context) {
+        canvas?.selectionButton=view
+    }
+}
+#endif
 
 #if os(iOS)
 // Only intercept touches while the explicit tool is active. Normal PDFKit

@@ -3,7 +3,38 @@ import PDFKit
 
 @main
 struct Smoke {
+    static func checkLandscapeSlides() throws {
+        let data=NSMutableData()
+        var slide=CGRect(x:0,y:0,width:960,height:540)
+        let context=CGContext(consumer:CGDataConsumer(data:data)!,mediaBox:&slide,nil)!
+        for _ in 0..<3 { context.beginPDFPage(nil); context.endPDFPage() }
+        context.closePDF()
+        let model=ReviewDocument(pdf:PDFDocument(data:data as Data)!)
+        let baseline=try A3Exporter.render(model).sheets[0]
+        let region=CGRect(x:780,y:230,width:50,height:120)
+        let note=model.add(on:model.pdf.page(at:0)!,side:"right",selection:region,kind:.area)
+        note.contents="図の説明"
+        let third=model.pdf.page(at:2)!
+        model.add(on:third,side:"left",selection:region).contents="本文"
+        model.add(on:third,side:"top",selection:region,kind:.area).contents=String(repeating:"続き\n",count:40)
+        let result=try A3Exporter.render(model)
+        precondition(result.sheets.count>3,"long slide comments continue onto another sheet")
+        for (index,sheet) in result.sheets.enumerated() {
+            let paper=result.pdf.page(at:index)!.bounds(for:.mediaBox)
+            precondition(abs(paper.width-420*A3Exporter.mm)<0.01 && abs(paper.height-297*A3Exporter.mm)<0.01)
+            precondition(sheet.target == baseline.target && sheet.transform == baseline.transform,
+                         "side, blank, mixed and continuation sheets must use the same slide scale")
+            precondition(sheet.target.width > 0.7*paper.width && abs(sheet.target.width/sheet.target.height-16.0/9)<0.001)
+        }
+        let first=result.pdf.page(at:0)!
+        precondition(first.annotations.contains { $0.contents == note.contents && $0.bounds.minX > baseline.target.maxX })
+        let restored=ReviewDocument(pdf:PDFDocument(data:try A3Exporter.export(model))!)
+        precondition(restored.pdf.pageCount == 3 && restored.pdf.page(at:0)!.bounds(for:.cropBox) == slide)
+        precondition(restored.comments(on:restored.pdf.page(at:0)!).first?.bounds == region)
+    }
+
     static func main() throws {
+        try checkLandscapeSlides()
         precondition(ReviewDocument.reviewFilename(for:URL(fileURLWithPath:"/tmp/推薦書類.pdf")) == "推薦書類_添削済")
         precondition(ReviewDocument.reviewFilename(for:URL(fileURLWithPath:"/tmp/推薦書類_添削済.pdf")) == "推薦書類_添削済")
         let root=URL(fileURLWithPath:CommandLine.arguments[1])
@@ -55,6 +86,7 @@ struct Smoke {
         precondition(abs(rotatedRender.sheets[0].transform.b)>0.1,"render transform rotates original and annotations")
         precondition(rotatedRender.sheets[0].target.width > rotatedRender.sheets[0].target.height)
         let rotatedTarget=rotatedRender.sheets[0].target
+        precondition(abs(rotatedTarget.width-297*A3Exporter.mm)<0.01,"rotated A4 stays at full size")
         let marginNotes=rotatedRender.pdf.page(at:0)!.annotations.filter { $0.contents != nil && !$0.bounds.intersects(rotatedTarget) }
         precondition(!marginNotes.isEmpty,"landscape margin comments exist")
         precondition(marginNotes.allSatisfy { $0.bounds.maxX <= rotatedTarget.minX || $0.bounds.minX >= rotatedTarget.maxX },"explicit left/right placement survives rotation")

@@ -145,18 +145,27 @@ struct A3Exporter {
             let crop=page.bounds(for:.cropBox)
             let rotated=abs(page.rotation % 180)==90
             let originalSize=rotated ? CGSize(width:crop.height,height:crop.width) : crop.size
-            let pageSize=originalSize.width>originalSize.height ? CGSize(width:297*mm,height:420*mm) : size
+            let pageSize=size
+            let landscape=originalSize.width>originalSize.height
             let comments=document.comments(on:page)
             func prefersBands(_ note:PDFAnnotation) -> Bool {
                 let writing=document.sourceWriting(of:note,on:page)
                 // Rotation changes the anchor axis, never the stored writing direction.
-                return writing == .unknown ? originalSize.width>originalSize.height : writing.vertical != rotated
+                return writing == .unknown ? landscape : writing.vertical != rotated
             }
-            let hasBands=comments.contains { ["top","bottom"].contains(document.placement(of:$0)) || (document.placement(of:$0)=="auto" && prefersBands($0)) }
-            let hasSides=comments.contains { ["left","right"].contains(document.placement(of:$0)) || (document.placement(of:$0)=="auto" && !prefersBands($0)) }
-            let sideReserve:CGFloat=hasSides ? (hasBands ? 150 : 105*mm) : 0
-            let bandReserve:CGFloat=hasBands ? (hasSides ? 170 : 105*mm) : 0
-            let available=CGRect(x:sideReserve,y:bandReserve,width:pageSize.width-2*sideReserve,height:pageSize.height-2*bandReserve)
+            let paper=CGRect(origin:.zero,size:pageSize)
+            let available:CGRect
+            if landscape {
+                // Keep every slide at the same scale, including blank and continuation
+                // sheets. All four margins fit around an unscaled landscape A4.
+                available=paper.insetBy(dx:150,dy:120)
+            } else {
+                let hasBands=comments.contains { ["top","bottom"].contains(document.placement(of:$0)) || (document.placement(of:$0)=="auto" && prefersBands($0)) }
+                let hasSides=comments.contains { ["left","right"].contains(document.placement(of:$0)) || (document.placement(of:$0)=="auto" && !prefersBands($0)) }
+                let sideReserve:CGFloat=hasSides ? (hasBands ? 150 : 105*mm) : 0
+                let bandReserve:CGFloat=hasBands ? (hasSides ? 170 : 105*mm) : 0
+                available=paper.insetBy(dx:sideReserve,dy:bandReserve)
+            }
             let scale=min(1,available.width/originalSize.width,available.height/originalSize.height)
             let target=CGRect(x:(pageSize.width-originalSize.width*scale)/2,y:(pageSize.height-originalSize.height*scale)/2,width:originalSize.width*scale,height:originalSize.height*scale)
             let transform=ref.getDrawingTransform(.cropBox,rect:target,rotate:0,preserveAspectRatio:true)
