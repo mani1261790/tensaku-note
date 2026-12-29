@@ -12,25 +12,49 @@ struct Smoke {
         let model=ReviewDocument(pdf:PDFDocument(data:data as Data)!)
         let baseline=try A3Exporter.render(model).sheets[0]
         let region=CGRect(x:780,y:230,width:50,height:120)
-        let note=model.add(on:model.pdf.page(at:0)!,side:"right",selection:region,kind:.area)
+        let note=model.add(on:model.pdf.page(at:0)!,selection:region,kind:.area)
         note.contents="図の説明"
         let third=model.pdf.page(at:2)!
-        model.add(on:third,side:"left",selection:region).contents="本文"
-        model.add(on:third,side:"top",selection:region,kind:.area).contents=String(repeating:"続き\n",count:40)
+        let text=model.add(on:third,selection:CGRect(x:60,y:60,width:250,height:20))
+        text.setValue(WritingDirection.horizontalLTR.rawValue,forAnnotationKey:ReviewDocument.writingKey)
+        text.contents="本文"
+        model.add(on:third,selection:region,kind:.point).contents=String(repeating:"補足行\n",count:80)
         let result=try A3Exporter.render(model)
         precondition(result.sheets.count>3,"long slide comments continue onto another sheet")
+        precondition(result.pdf.string!.components(separatedBy:"補足行").count-1 == 80,
+                     "all comment lines must remain visible on continuation sheets")
         for (index,sheet) in result.sheets.enumerated() {
             let paper=result.pdf.page(at:index)!.bounds(for:.mediaBox)
-            precondition(abs(paper.width-420*A3Exporter.mm)<0.01 && abs(paper.height-297*A3Exporter.mm)<0.01)
+            precondition(abs(paper.width-960)<0.01 && abs(paper.height-1080)<0.01)
+            let boxes=result.pdf.page(at:index)!.annotations.filter { $0.contents != nil && !$0.bounds.intersects(sheet.target) }
+            precondition(boxes.allSatisfy { $0.bounds.minY>=sheet.target.maxY || $0.bounds.maxY<=sheet.target.minY })
+            if index==2 { precondition(boxes.contains { $0.contents == text.contents && $0.bounds.maxY<=sheet.target.minY }) }
             precondition(sheet.target == baseline.target && sheet.transform == baseline.transform,
-                         "side, blank, mixed and continuation sheets must use the same slide scale")
-            precondition(sheet.target.width > 0.7*paper.width && abs(sheet.target.width/sheet.target.height-16.0/9)<0.001)
+                         "automatic, blank, mixed and continuation sheets must use the same slide scale")
+            precondition(abs(sheet.target.width-paper.width)<0.01 && abs(sheet.target.width/sheet.target.height-16.0/9)<0.001)
         }
         let first=result.pdf.page(at:0)!
-        precondition(first.annotations.contains { $0.contents == note.contents && $0.bounds.minX > baseline.target.maxX })
+        precondition(first.annotations.contains { $0.contents == note.contents && $0.bounds.minY > baseline.target.maxY && $0.bounds.maxY < baseline.target.maxY+60 })
         let restored=ReviewDocument(pdf:PDFDocument(data:try A3Exporter.export(model))!)
         precondition(restored.pdf.pageCount == 3 && restored.pdf.page(at:0)!.bounds(for:.cropBox) == slide)
         precondition(restored.comments(on:restored.pdf.page(at:0)!).first?.bounds == region)
+        let rotatedPage=model.pdf.page(at:1)!
+        let vertical=model.add(on:rotatedPage,selection:region)
+        vertical.setValue(WritingDirection.verticalRTL.rawValue,forAnnotationKey:ReviewDocument.writingKey)
+        vertical.contents="縦書き"
+        for rotation in [0,90,180,270] {
+            rotatedPage.rotation=rotation
+            let rotated=try A3Exporter.render(model)
+            let box=rotated.sheets[1].target
+            let paper=rotated.pdf.page(at:1)!
+            let margin=paper.annotations.first { $0.contents==vertical.contents && !$0.bounds.intersects(box) }!.bounds
+            if rotation % 180 == 0 {
+                precondition(abs(box.minX)<0.01 && (margin.minY>=box.maxY || margin.maxY<=box.minY))
+            } else {
+                precondition(abs(box.minY)<0.01 && (margin.minX>=box.maxX || margin.maxX<=box.minX))
+            }
+        }
+        print("PASS: page orientation controls margins for text, figures, points, blank and continuation sheets")
     }
 
     static func main() throws {
@@ -57,8 +81,8 @@ struct Smoke {
         let imported=second.comments(on:reopened.page(at:0)!)
         precondition(imported.count==2,"round trip comment count")
         precondition(imported[0].contents==a.contents,"round trip content")
-        precondition(second.side(of:imported[0],on:reopened.page(at:0)!)=="left","side persistence")
-        precondition(second.side(of:imported[1],on:reopened.page(at:0)!)=="right","side persistence")
+        precondition(second.placement(of:imported[0])=="left","side persistence")
+        precondition(second.placement(of:imported[1])=="right","side persistence")
         let output=try A3Exporter.export(model)
         try output.write(to:root.appendingPathComponent("tmp/pdfs/native-a3.pdf"))
         let exported=PDFDocument(data:output)!
@@ -86,7 +110,10 @@ struct Smoke {
         precondition(abs(rotatedRender.sheets[0].transform.b)>0.1,"render transform rotates original and annotations")
         precondition(rotatedRender.sheets[0].target.width > rotatedRender.sheets[0].target.height)
         let rotatedTarget=rotatedRender.sheets[0].target
-        precondition(abs(rotatedTarget.width-297*A3Exporter.mm)<0.01,"rotated A4 stays at full size")
+        let autoA4=ReviewDocument()
+        autoA4.rotate(pageAt:0,clockwise:true)
+        let autoTarget=try A3Exporter.render(autoA4).sheets[0].target
+        precondition(abs(autoTarget.width-297*A3Exporter.mm)<0.01,"rotated A4 stays at full size with automatic margins")
         let marginNotes=rotatedRender.pdf.page(at:0)!.annotations.filter { $0.contents != nil && !$0.bounds.intersects(rotatedTarget) }
         precondition(!marginNotes.isEmpty,"landscape margin comments exist")
         precondition(marginNotes.allSatisfy { $0.bounds.maxX <= rotatedTarget.minX || $0.bounds.minX >= rotatedTarget.maxX },"explicit left/right placement survives rotation")

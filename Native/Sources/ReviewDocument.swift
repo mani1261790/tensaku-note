@@ -96,7 +96,7 @@ final class ReviewDocument: ReferenceFileDocument {
 
     func comments(on page: PDFPage) -> [PDFAnnotation] {
         page.annotations.filter {
-            !["Widget", "Link", "Popup"].contains($0.type ?? "") &&
+            !$0.isReviewStrike && !["Widget", "Link", "Popup"].contains($0.type ?? "") &&
             ($0.contents != nil || $0.type == "Text")
         }
     }
@@ -106,17 +106,11 @@ final class ReviewDocument: ReferenceFileDocument {
         return ["left","right","top","bottom"].contains(value ?? "") ? value! : "auto"
     }
 
-    func side(of annotation: PDFAnnotation, on page: PDFPage) -> String {
-        if let side = annotation.value(forAnnotationKey: Self.sideKey) as? String,
-           ["left", "right"].contains(side) { return side }
-        let bounds = page.bounds(for: .cropBox)
-        let point = annotation.bounds.center
-        switch (page.rotation % 360 + 360) % 360 {
-        case 90: return point.y < bounds.midY ? "left" : "right"
-        case 180: return point.x >= bounds.midX ? "left" : "right"
-        case 270: return point.y >= bounds.midY ? "left" : "right"
-        default: return point.x < bounds.midX ? "left" : "right"
-        }
+    func strike(on page:PDFPage,lines:[CGRect],vertical:Bool,color:PlatformColor) {
+        guard !lines.isEmpty else { return }
+        let mark=PDFAnnotation.reviewStrike(lines:lines,vertical:vertical,color:color)
+        page.addAnnotation(mark)
+        changed()
     }
 
     @discardableResult
@@ -128,17 +122,7 @@ final class ReviewDocument: ReferenceFileDocument {
                                                    y: bounds.midY, width: 24, height: 24)
         let annotation = PDFAnnotation(bounds: rect, forType: hasSelection ? (kind == .text ? .underline : .square) : .text, withProperties: nil)
         if hasSelection && kind == .text && !lines.isEmpty {
-            annotation.quadrilateralPoints = lines.flatMap { line -> [NSValue] in
-                let r=line.offsetBy(dx:-rect.minX,dy:-rect.minY)
-                return [CGPoint(x:r.minX,y:r.maxY),CGPoint(x:r.maxX,y:r.maxY),
-                        CGPoint(x:r.minX,y:r.minY),CGPoint(x:r.maxX,y:r.minY)].map {
-                    #if os(macOS)
-                    NSValue(point:$0)
-                    #else
-                    NSValue(cgPoint:$0)
-                    #endif
-                }
-            }
+            annotation.setReviewLines(lines,vertical:false)
         }
         annotation.setValue(kind.rawValue,forAnnotationKey:Self.anchorKindKey)
         if kind != .text { let border=PDFBorder(); border.lineWidth=0; annotation.border=border }
@@ -146,6 +130,7 @@ final class ReviewDocument: ReferenceFileDocument {
         annotation.userName = NSFullUserName()
         annotation.color = PlatformColor(red: 0.706, green: 0.227, blue: 0.259, alpha: 1)
         annotation.modificationDate = Date()
+        annotation.commentFont = .textbook
         annotation.setValue(side, forAnnotationKey: Self.sideKey)
         page.addAnnotation(annotation)
         changed()
@@ -153,7 +138,48 @@ final class ReviewDocument: ReferenceFileDocument {
     }
 }
 
+extension PDFPage {
+    var reviewSize: CGSize {
+        let crop=bounds(for:.cropBox).size
+        return abs(rotation % 180) == 90 ? CGSize(width:crop.height,height:crop.width) : crop
+    }
+
+    var isReviewLandscape: Bool {
+        let size=reviewSize
+        return size.width > size.height
+    }
+}
+
 extension PDFAnnotation {
+    private static let strikeKey=PDFAnnotationKey(rawValue:"TensakuStrikeDirection")
+    var isReviewStrike:Bool { type=="StrikeOut" && value(forAnnotationKey:Self.strikeKey) != nil }
+    var strikeVertical:Bool { value(forAnnotationKey:Self.strikeKey) as? String == "vertical" }
+
+    static func reviewStrike(lines:[CGRect],vertical:Bool,color:PlatformColor) -> PDFAnnotation {
+        let rect=lines.reduce(CGRect.null) { $0.union($1) }
+        let mark=PDFAnnotation(bounds:rect,forType:.strikeOut,withProperties:nil)
+        mark.setValue(vertical ? "vertical" : "horizontal",forAnnotationKey:strikeKey)
+        mark.setReviewLines(lines,vertical:vertical)
+        mark.color=color
+        mark.modificationDate=Date()
+        return mark
+    }
+
+    func setReviewLines(_ lines:[CGRect],vertical:Bool) {
+        quadrilateralPoints=lines.flatMap { line -> [NSValue] in
+            let r=line.offsetBy(dx:-bounds.minX,dy:-bounds.minY)
+            let tl=CGPoint(x:r.minX,y:r.maxY),tr=CGPoint(x:r.maxX,y:r.maxY)
+            let bl=CGPoint(x:r.minX,y:r.minY),br=CGPoint(x:r.maxX,y:r.minY)
+            return (vertical ? [tr,br,tl,bl] : [tl,tr,bl,br]).map {
+                #if os(macOS)
+                NSValue(point:$0)
+                #else
+                NSValue(cgPoint:$0)
+                #endif
+            }
+        }
+    }
+
     // PDFKit stores each markup quad relative to the annotation origin.
     var reviewLines: [CGRect] {
         guard let quads=quadrilateralPoints, !quads.isEmpty, quads.count.isMultiple(of:4) else { return [bounds] }

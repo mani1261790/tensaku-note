@@ -267,11 +267,7 @@ final class WorkspaceState: ObservableObject {
             pendingLocation=location.point
         }
         source = document
-        if let first=document.pdf.page(at:0) {
-            let bounds=first.bounds(for:.cropBox)
-            let rotated=abs(first.rotation % 180) == 90
-            horizontal = rotated ? bounds.height > bounds.width : bounds.width > bounds.height
-        }
+        horizontal = document.pdf.page(at:0)?.isReviewLandscape ?? false
         do {
             let next=try showsMargins ? A3Exporter.render(document) : A3Exporter.renderOriginal(document)
             let nextIndex=next.sheets.firstIndex { $0.sourcePage == originalPage } ?? 0
@@ -339,7 +335,7 @@ extension PDFPage {
 
     func reviewComment(at point:CGPoint) -> PDFAnnotation? {
         annotations.filter {
-            $0.value(forAnnotationKey:A3Exporter.sourceIndexKey) != nil && $0.bounds.contains(point)
+            $0.value(forAnnotationKey:A3Exporter.sourceIndexKey) != nil && $0.bounds.contains(point) && (!$0.isReviewStrike || $0.reviewLines.contains { $0.contains(point) })
         }.min { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
     }
 }

@@ -5,6 +5,7 @@ struct WorkspaceView: View {
     @ObservedObject var document: ReviewDocument
     var sourceURL: URL? = nil
     @StateObject private var state = WorkspaceState()
+    @AppStorage("newCommentFont") private var newCommentFont:CommentFont = .textbook
     @State private var exported: ExportedPDF?
     @State private var exporting = false
     @State private var preparingExport = false
@@ -94,7 +95,7 @@ struct WorkspaceView: View {
                         #if os(iOS)
                         .keyboardShortcut("s")
                         #endif
-                        .help("コメント付きのA3 PDFを保存（⌘S）").disabled(preparingExport || state.editing)
+                        .help("コメント付きのPDFを保存（⌘S）").disabled(preparingExport || state.editing)
                 }
                 ToolbarItem(placement:.primaryAction) {
                     pageMenu.disabled(page == nil || state.editing)
@@ -213,16 +214,37 @@ struct WorkspaceView: View {
         catch { state.error=error.localizedDescription }
     }
 
-    private var editor: some View {
-        AnnotationEditor(annotation:state.active,selectedText:state.selectedText,detected:state.active.flatMap { note in page.map { document.sourceWriting(of:note,on:$0) } } ?? state.selectedWriting,placement:state.active.map{document.placement(of:$0)} ?? "auto",
-                         onCancel:state.endEditing,onApply:apply,onDelete:delete)
+    @ViewBuilder private var editor: some View {
+        if state.active?.isReviewStrike == true {
+            HStack(spacing:18) {
+                Button("キャンセル",action:state.endEditing).keyboardShortcut(.cancelAction)
+                Button("取り消し線を削除",role:.destructive,action:delete)
+                    .accessibilityIdentifier("removeStrike")
+            }.padding().presentationCompactAdaptation(.popover)
+        } else {
+            AnnotationEditor(
+                annotation:state.active,selectedText:state.selectedText,defaultFont:newCommentFont,
+                detected:state.active.flatMap { note in page.map { document.sourceWriting(of:note,on:$0) } } ?? state.selectedWriting,
+                placement:state.active.map { document.placement(of:$0) } ?? "auto",
+                topBottom:page?.isReviewLandscape ?? false,onStrike:strike,
+                onCancel:state.endEditing,onApply:apply,onDelete:delete
+            )
             .presentationCompactAdaptation(.sheet)
+        }
     }
-    private func apply(text: String,color: Color,placement: String,sourceWriting:WritingDirection,commentWriting:String) {
+
+    private func strike(_ color:Color) {
+        guard let page,state.active == nil,state.selectedKind == .text,!state.selectedLines.isEmpty else { return }
+        document.strike(on:page,lines:state.selectedLines,vertical:state.selectedWriting.vertical,color:PlatformColor(color))
+        state.endEditing()
+    }
+    private func apply(text: String,color: Color,placement: String,sourceWriting:WritingDirection,commentWriting:WritingDirection,font:CommentFont) {
         guard let page else { return }
         let annotation=state.active ?? document.add(on:page,side:placement,selection:state.selectedBounds,kind:state.selectedKind,lines:state.selectedLines)
         annotation.setValue(sourceWriting.rawValue,forAnnotationKey:ReviewDocument.writingKey)
-        annotation.setValue(commentWriting,forAnnotationKey:ReviewDocument.commentWritingKey)
+        annotation.setValue(commentWriting.rawValue,forAnnotationKey:ReviewDocument.commentWritingKey)
+        annotation.commentFont=font
+        if state.active == nil { newCommentFont=font }
         annotation.contents=text
         annotation.color=PlatformColor(color)
         annotation.modificationDate=Date()
@@ -363,14 +385,18 @@ private struct AnnotationEditor: View {
     private let sourceWriting:WritingDirection
     private let initialText:String
     private let initialColor:Color
-    private let initialWriting:String
+    private let initialWriting:WritingDirection
+    private let initialFont:CommentFont
     private let initialPlacement:String
+    private let topBottom:Bool
+    private let onStrike:(Color)->Void
     private var hasChanges:Bool {
-        text != initialText || !matches(initialColor) || placement != initialPlacement || commentWriting != initialWriting
+        text != initialText || !matches(initialColor) || placement != initialPlacement || commentWriting != initialWriting || commentFont != initialFont
     }
-    @State private var commentWriting:String
+    @State private var commentWriting:WritingDirection
+    @State private var commentFont:CommentFont
     let onCancel: () -> Void
-    let onApply: (String,Color,String,WritingDirection,String) -> Void
+    let onApply: (String,Color,String,WritingDirection,WritingDirection,CommentFont) -> Void
     let onDelete: () -> Void
     @State private var text: String
     @State private var color: Color
@@ -378,13 +404,17 @@ private struct AnnotationEditor: View {
     @State private var confirmingDelete=false
     @FocusState private var textFocused: Bool
 
-    init(annotation:PDFAnnotation?,selectedText:String?,detected:WritingDirection,placement:String,onCancel:@escaping ()->Void,
-         onApply:@escaping (String,Color,String,WritingDirection,String)->Void,onDelete:@escaping ()->Void) {
+    init(annotation:PDFAnnotation?,selectedText:String?,defaultFont:CommentFont,detected:WritingDirection,placement:String,topBottom:Bool,onStrike:@escaping (Color)->Void,onCancel:@escaping ()->Void,
+         onApply:@escaping (String,Color,String,WritingDirection,WritingDirection,CommentFont)->Void,onDelete:@escaping ()->Void) {
         isExisting=annotation != nil
         self.selectedText=selectedText
         sourceWriting=detected
-        initialWriting=annotation?.value(forAnnotationKey:ReviewDocument.commentWritingKey) as? String ?? "auto"
+        initialWriting=detected.commentDirection(for:annotation)
+        initialFont=annotation?.commentFont ?? defaultFont
+        _commentFont=State(initialValue:initialFont)
         initialPlacement=placement
+        self.topBottom=topBottom
+        self.onStrike=onStrike
         initialText=annotation?.contents ?? ""
         initialColor=annotation.map{Color($0.color.withAlphaComponent(1))} ?? Self.palette[0].color
         _commentWriting=State(initialValue:initialWriting)
@@ -418,9 +448,59 @@ private struct AnnotationEditor: View {
     private var empty: Bool { text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
     private var title: String { isExisting ? "コメントを編集" : "コメントを追加" }
 
+    private func defaultDirection(vertical:Bool) -> WritingDirection {
+        if vertical { return sourceWriting == .verticalLTR ? .verticalLTR : .verticalRTL }
+        return sourceWriting == .horizontalRTL ? .horizontalRTL : .horizontalLTR
+    }
+
+    private var writingPicker:some View {
+        Picker("コメントの向き",selection:Binding(
+            get:{ commentWriting.vertical },
+            set:{ if $0 != commentWriting.vertical { commentWriting=defaultDirection(vertical:$0) } }
+        )) {
+            Text("横書き").tag(false)
+            Text("縦書き").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .accessibilityIdentifier("commentWriting")
+    }
+
+    private var fontMenu:some View {
+        Menu {
+            Picker("コメントの書体",selection:$commentFont) {
+                ForEach(CommentFont.allCases,id: \.self) { style in
+                    Text(style.usesSubstitute ? "教科書体（明朝体で代替）" : style.title).tag(style)
+                }
+            }.pickerStyle(.inline)
+        } label: {
+            HStack(spacing:4) {
+                Text(commentFont.usesSubstitute ? "明朝体（代替）" : commentFont.title)
+                #if os(iOS)
+                Image(systemName:"chevron.down").font(.caption.bold())
+                #endif
+            }
+            .fixedSize()
+        }
+        #if os(macOS)
+        .menuStyle(.borderlessButton).fixedSize()
+        #else
+        .frame(minHeight:44)
+        #endif
+        .accessibilityIdentifier("commentFont")
+        .help("コメントの書体")
+    }
+
+    private var formatBar:some View {
+        ViewThatFits(in:.horizontal) {
+            HStack(spacing:12) { writingPicker.frame(minWidth:154); fontMenu }
+            VStack(spacing:2) { writingPicker; fontMenu }
+        }
+    }
+
     private var input: some View {
         TextEditor(text:$text)
-            .font(.body)
+            .font(.custom(commentFont.font(size:16).fontName,size:16,relativeTo:.body))
             .scrollContentBackground(.hidden)
             .focused($textFocused)
             .accessibilityLabel("コメント本文")
@@ -500,7 +580,7 @@ private struct AnnotationEditor: View {
                 Spacer()
                 Text(title).font(.headline)
                 Spacer()
-                Button { onApply(text,color,placement,sourceWriting,commentWriting) } label: {
+                Button { onApply(text,color,placement,sourceWriting,commentWriting,commentFont) } label: {
                     Label("完了",systemImage:"checkmark")
                 }
                 .editorButtonStyle(prominent:true)
@@ -508,6 +588,7 @@ private struct AnnotationEditor: View {
                 .disabled(empty).help("変更を反映（⌘Return）")
             }
             .controlSize(.large)
+            formatBar
             input
                 .frame(height:94)
                 .padding(.vertical,9).padding(.horizontal,5)
@@ -520,6 +601,7 @@ private struct AnnotationEditor: View {
                         Label("コメントを削除",systemImage:"trash")
                     }.help("コメントを削除").editorButtonStyle()
                 }
+                strikeAction
                 settingsMenu
             }
         }
@@ -530,28 +612,39 @@ private struct AnnotationEditor: View {
 
     #endif
 
+    @ViewBuilder private var strikeAction:some View {
+        if !isExisting, selectedText != nil, text.isEmpty {
+            Button { onStrike(color) } label: {
+                Label("取り消し線だけを引く",systemImage:"strikethrough")
+                    .frame(width:28,height:28)
+            }
+            .editorButtonStyle()
+            .accessibilityIdentifier("addStrike")
+            .help("コメントを付けず、選択した文字に取り消し線を引く")
+        }
+    }
+
     private var settingsMenu: some View {
         Menu {
             Section {
-                Picker("コメントの向き",selection:$commentWriting) {
-                    Text("自動（" + (sourceWriting.vertical ? "縦書き" : "横書き") + "）").tag("auto")
-                    ForEach(WritingDirection.allCases.filter { $0 != .unknown }) { direction in
-                        Text(direction.label).tag(direction.rawValue)
-                    }
-                }.pickerStyle(.inline)
-            }
-            Section {
                 Picker("余白の位置",selection:$placement) {
-                    Text("自動").tag("auto")
+                    Text(topBottom ? "上下（標準）" : "左右（標準）").tag("auto")
                     Label("左",systemImage:"arrow.left").tag("left")
                     Label("右",systemImage:"arrow.right").tag("right")
                     Label("上",systemImage:"arrow.up").tag("top")
                     Label("下",systemImage:"arrow.down").tag("bottom")
                 }.pickerStyle(.inline)
             }
+            Section {
+                Picker("読み進める方向",selection:$commentWriting) {
+                    ForEach(WritingDirection.allCases.filter { $0 != .unknown && $0.vertical == commentWriting.vertical }) { direction in
+                        Text(direction.label).tag(direction)
+                    }
+                }.pickerStyle(.inline)
+            }
         } label: {
             Label("コメントの向きと位置",systemImage:"slider.horizontal.3")
-                .foregroundStyle(placement == "auto" && commentWriting == "auto" ? Color.primary : Color.accentColor)
+                .foregroundStyle(placement == "auto" && commentWriting == defaultDirection(vertical:commentWriting.vertical) ? Color.primary : Color.accentColor)
                 .frame(width:28,height:28)
                 .contentShape(Circle())
         }
@@ -560,7 +653,8 @@ private struct AnnotationEditor: View {
         #else
         .frame(minWidth:44,minHeight:44)
         #endif
-        .help("コメントの向きと余白の位置")
+        .accessibilityIdentifier("commentSettings")
+        .help("余白の位置と読み進める方向")
     }
     #if os(iOS)
     private var content: some View {
@@ -573,13 +667,14 @@ private struct AnnotationEditor: View {
                         .frame(maxWidth:.infinity,alignment:.leading)
                         .accessibilityIdentifier("selectedText")
                 }
+                formatBar
                 input
                     .frame(minHeight:88)
                     .padding(8)
                     .background(Color(uiColor:.secondarySystemBackground),in:RoundedRectangle(cornerRadius:16))
                 ViewThatFits(in:.horizontal) {
-                    HStack(spacing:4) { palette; Spacer(minLength:4); settingsMenu }
-                    VStack(spacing:0) { palette; settingsMenu }
+                    HStack(spacing:4) { palette; Spacer(minLength:4); strikeAction; settingsMenu }
+                    VStack(spacing:0) { palette; HStack { strikeAction; settingsMenu } }
                 }
             }
             .padding(.horizontal,14).padding(.bottom,10)
@@ -598,14 +693,14 @@ private struct AnnotationEditor: View {
                     }
                 }
                 ToolbarItem(placement:.confirmationAction) {
-                    Button { onApply(text,color,placement,sourceWriting,commentWriting) } label: { Label("完了",systemImage:"checkmark") }
+                    Button { onApply(text,color,placement,sourceWriting,commentWriting,commentFont) } label: { Label("完了",systemImage:"checkmark") }
                         .accessibilityIdentifier("applyAnnotation")
                         .disabled(text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                         .keyboardShortcut(.return,modifiers:.command).help("変更を反映（⌘Return）")
                 }
             }
         }
-        .frame(idealWidth:380,idealHeight:300)
+        .frame(idealWidth:380,idealHeight:344)
         .presentationDetents([.medium,.large])
         .interactiveDismissDisabled(hasChanges)
     }

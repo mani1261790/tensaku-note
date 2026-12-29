@@ -35,6 +35,19 @@ import CoreText
     let vertical=add(CGRect(x:514,y:550,width:12,height:130),v,"「新しい取り組み」の内容を、具体例とともに説明しましょう。句読点や括弧も縦書きで表示します。")
     vertical.color=NSColor(red:0.18,green:0.4,blue:0.62,alpha:1)
     let override=add(CGRect(x:486,y:420,width:12,height:150),v,"開催日は2026年12月。URLや英数字を含む説明は、このコメントだけ横書きにできます。",WritingDirection.horizontalLTR.rawValue)
+    precondition(headline.commentFont == .textbook)
+    precondition(WritingDirection.unknown.commentDirection(for:nil) == .horizontalLTR)
+    precondition(WritingDirection.verticalLTR.commentDirection(for:nil) == .verticalLTR)
+    // An old annotation has no font key and should keep its original appearance.
+    headline.removeValue(forAnnotationKey:ReviewDocument.commentFontKey)
+    precondition(headline.commentFont == .gothic)
+    override.commentFont = .mincho
+    let automatic=try A3Exporter.render(model)
+    let original=automatic.sheets[0].target
+    let margins=automatic.pdf.page(at:0)!.annotations.filter { $0.contents != nil && !$0.bounds.intersects(original) }
+    precondition(margins.count==3 && margins.allSatisfy { $0.bounds.maxX<=original.minX || $0.bounds.minX>=original.maxX })
+    precondition(abs(original.minY)<0.01,"no top/bottom reserve for vertical text on a portrait sheet")
+    override.setValue("top",forAnnotationKey:ReviewDocument.sideKey)
     let rendered=try A3Exporter.render(model)
     precondition(model.commentWriting(of:vertical,on:page) == .verticalRTL)
     precondition(model.commentWriting(of:override,on:page) == .horizontalLTR)
@@ -45,6 +58,7 @@ import CoreText
     precondition(restored.comments(on:restoredPage).count == 3)
     precondition(restored.commentWriting(of:restoredPage.annotations[1],on:restoredPage) == .verticalRTL)
     precondition(restored.commentWriting(of:restoredPage.annotations[2],on:restoredPage) == .horizontalLTR)
+    precondition(restored.comments(on:restoredPage).map(\.commentFont) == [.gothic,.textbook,.mincho])
     let target=rendered.sheets[0].target
     let boxes=rendered.pdf.page(at:0)!.annotations.filter { $0.contents != nil && !$0.bounds.intersects(target) }
     precondition(boxes.count==3)
@@ -53,8 +67,16 @@ import CoreText
     for i in boxes.indices { for j in boxes.indices where j>i { precondition(!boxes[i].bounds.intersects(boxes[j].bounds)) } }
     let text=String(repeating:"縦書きの長文です。「保存」後にも全文を保持します。ABC123。\n",count:40)
     for direction in [WritingDirection.verticalRTL,.verticalLTR,.horizontalLTR,.horizontalRTL] {
-        let chunks=CommentTypesetter.chunks(text,direction:direction,size:CGSize(width:100,height:120))
-        precondition(chunks.count>1 && chunks.joined()==text)
+        for style in CommentFont.allCases {
+            let limit=CGSize(width:100,height:120)
+            let chunks=CommentTypesetter.chunks(text,direction:direction,size:limit,style:style)
+            precondition(chunks.count>1 && chunks.joined()==text)
+            for chunk in chunks {
+                let size=CommentTypesetter.fittedSize(chunk,direction:direction,limit:limit,style:style)
+                let frame=CommentTypesetter.frame(chunk,direction:direction,rect:CGRect(origin:.zero,size:size),color:CGColor(gray:0,alpha:1),style:style)
+                precondition(CTFrameGetVisibleStringRange(frame).length == (chunk as NSString).length)
+            }
+        }
     }
     model.rotate(pageAt:0,clockwise:true)
     precondition(model.sourceWriting(of:vertical,on:page) == .verticalRTL)
