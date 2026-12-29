@@ -1,29 +1,62 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+profile=""
+configuration=Release
+case "$#:${1:-}" in
+  0:) ;;
+  1:--check) configuration=Debug ;;
+  2:--notarize) profile="${2:?Missing keychain profile}" ;;
+  *) echo 'Usage: scripts/build-mac.sh [--check | --notarize KEYCHAIN_PROFILE]' >&2; exit 2 ;;
+esac
+version=$(plutil -extract CFBundleShortVersionString raw -o - Native/Info.plist)
+dest="$PWD/output/TensakuNote.zip"
+if [[ -n "$profile" ]]; then
+  dest="$PWD/output/releases/$version/TensakuNote-$version.zip"
+  if [[ -e "$dest" ]]; then
+    echo "Refusing to overwrite an existing release: $dest" >&2
+    exit 1
+  fi
+fi
 identity="${TENSAKU_SIGN_IDENTITY:-}"
-if [[ -z "$identity" ]]; then
+if [[ "$configuration" == Release && -z "$identity" ]]; then
   identity=$(security find-identity -v -p codesigning | sed -nE 's/.*"(Developer ID Application: .*)"/\1/p')
   if [[ -z "$identity" || "$identity" == *$'\n'* ]]; then
     echo 'Set TENSAKU_SIGN_IDENTITY to the Developer ID certificate to use.' >&2
     exit 1
   fi
 fi
+timestamp=--timestamp
+if [[ "$identity" == "-" ]]; then
+  [[ -z "$profile" ]] || { echo 'Cannot notarize an ad hoc build.' >&2; exit 2; }
+  timestamp=--timestamp=none
+fi
 scripts/fetch-sparkle.sh
 python3 Native/create_project.py
-xcodebuild -project Native/TensakuNote.xcodeproj -scheme TensakuNote -configuration Release \
-  -destination 'platform=macOS' -derivedDataPath Native/build-mac CODE_SIGNING_ALLOWED=NO build
-app="$PWD/output/添削ノート.app"
-# Stage each release separately, preserving the previous local build.
+# Keep both Xcode's product and the renamed bundle private to this invocation.
+mkdir -p output
 stage=$(mktemp -d "$PWD/output/.release.XXXXXX")
-trap 'rmdir "$stage" 2>/dev/null || true' EXIT
-ditto Native/build-mac/Build/Products/Release/TensakuNote.app "$stage/添削ノート.app"
-framework="$stage/添削ノート.app/Contents/Frameworks/Sparkle.framework/Versions/B"
+cleanup_build() {
+  python3 -c 'import shutil,sys; shutil.rmtree(sys.argv[1])' "$stage"
+}
+trap cleanup_build EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+products="$stage/TensakuNote.noindex/$configuration"
+xcodebuild -project Native/TensakuNote.xcodeproj -scheme TensakuNote -configuration "$configuration" \
+  -destination 'platform=macOS' -derivedDataPath Native/build-mac \
+  CONFIGURATION_BUILD_DIR="$products" CODE_SIGNING_ALLOWED=NO build
+if [[ "$configuration" == Debug ]]; then
+  exit 0
+fi
+app="$stage/添削ノート.app"
+mv "$products/TensakuNote.app" "$app"
+framework="$app/Contents/Frameworks/Sparkle.framework/Versions/B"
 for item in "$framework/XPCServices/Installer.xpc" "$framework/XPCServices/Downloader.xpc" "$framework/Autoupdate" "$framework/Updater.app" "$framework"; do
-  codesign --force --timestamp --options runtime --sign "$identity" "$item"
+  codesign --force "$timestamp" --options runtime --sign "$identity" "$item"
 done
 entitlements="$stage/entitlements.plist"
-python3 - "$entitlements" "$stage/添削ノート.app/Contents/Info.plist" <<'PY'
+python3 - "$entitlements" "$app/Contents/Info.plist" <<'PY'
 import plistlib,sys
 from pathlib import Path
 data=plistlib.loads(Path('Native/TensakuNoteMac.entitlements').read_bytes())
@@ -33,12 +66,24 @@ assert bundle_id == 'io.github.mani1261790.TensakuNote', bundle_id
 data[key]=[v.replace('$(PRODUCT_BUNDLE_IDENTIFIER)',bundle_id) for v in data[key]]
 Path(sys.argv[1]).write_bytes(plistlib.dumps(data))
 PY
-codesign --force --timestamp --options runtime --entitlements "$entitlements" --sign "$identity" "$stage/添削ノート.app"
-codesign --verify --deep --strict "$stage/添削ノート.app"
-if [[ -e "$app" ]]; then
-  mkdir -p output/previous
-  mv "$app" "output/previous/添削ノート-$(date +%Y%m%d-%H%M%S).app"
+codesign --force "$timestamp" --options runtime --entitlements "$entitlements" --sign "$identity" "$app"
+codesign --verify --deep --strict "$app"
+zip="$stage/TensakuNote.zip"
+ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
+if [[ -n "$profile" ]]; then
+  xcrun notarytool submit "$zip" --keychain-profile "$profile" --wait --output-format json > "$stage/notary.json"
+  cat "$stage/notary.json"
+  [[ "$(plutil -extract status raw -o - "$stage/notary.json")" == Accepted ]]
+  xcrun stapler staple "$app"
+  xcrun stapler validate "$app"
+  codesign --verify --deep --strict "$app"
+  spctl --assess --type execute "$app"
+  zip="$stage/stapled.zip"
+  ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
+  mkdir -p "$(dirname "$dest")"
+  # Fail atomically if another build has already published this version.
+  ln "$zip" "$dest"
+else
+  mv -f "$zip" "$dest"
 fi
-mv "$stage/添削ノート.app" "$app"
-rm "$entitlements"
-printf 'Built and signed: %s\n' "$app"
+printf 'Built and signed: %s\n' "$dest"

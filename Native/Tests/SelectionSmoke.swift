@@ -11,6 +11,7 @@ import PDFKit
         CommentTypesetter.draw("二行目の途中まで選びます。",direction:.horizontalLTR,rect:CGRect(x:50,y:610,width:480,height:80),color:CGColor(gray:0,alpha:1),context:context,fontSize:18)
         context.endPDFPage();context.closePDF()
         try checkDrag(data as Data)
+        checkEditing(data as Data)
         let model=ReviewDocument(pdf:PDFDocument(data:data as Data)!)
         let state=WorkspaceState();state.rebuild(model)
         let view=ReviewPDFView(frame:CGRect(x:0,y:0,width:1000,height:800))
@@ -39,7 +40,8 @@ import PDFKit
         for selection in [CGRect(x:760,y:475,width:60,height:25),CGRect(x:-80,y:-80,width:100,height:160),
                           CGRect(x:0,y:455,width:820,height:55),CGRect(x:0,y:0,width:800,height:42)] {
             let location=WorkspaceState.actionPosition(for:selection,in:viewport.size)!
-            let button=CGRect(x:location.x-22,y:location.y-22,width:44,height:44)
+            let size=WorkspaceState.actionSize
+            let button=CGRect(x:location.x-size.width/2,y:location.y-size.height/2,width:size.width,height:size.height)
             precondition(viewport.contains(button) && !selection.intersects(button))
         }
         precondition(WorkspaceState.actionPosition(for:viewport.offsetBy(dx:801,dy:0),in:viewport.size) == nil)
@@ -56,6 +58,81 @@ import PDFKit
         state.toggleMargins()
         precondition(state.pendingScale==originalScale)
         print("PASS: selection action, anchor, source direction, focus-safe selection retention, clearing and fallback")
+    }
+
+    static func checkEditing(_ data:Data) {
+        for strike in [false,true] {
+            let model=ReviewDocument(pdf:PDFDocument(data:data)!)
+            let page=model.pdf.page(at:0)!
+            let state=WorkspaceState()
+            let view=ReviewPDFView(frame:CGRect(x:0,y:0,width:1000,height:800))
+            let coordinator=PDFCoordinator(state:state)
+            configure(view,coordinator:coordinator)
+            func refresh() {
+                state.rebuild(model)
+                update(view,state:state)
+            }
+            func selectText() {
+                let selection=state.rendered!.pdf.findString("選択した部分",withOptions:[]).first!
+                precondition(state.captureText(selection,in:view))
+            }
+            func openNote() {
+                refresh()
+                let display=state.rendered!.pdf.page(at:0)!
+                let mark=display.annotations.first { $0.value(forAnnotationKey:A3Exporter.sourceIndexKey) != nil }!
+                state.hit(mark)
+                precondition(state.active === page.annotations.first && state.draft?.isStrike == strike)
+            }
+            refresh()
+            selectText()
+            state.beginComment()
+            state.draft!.text="  \n"
+            state.commitEditing()
+            precondition(!state.editing && page.annotations.isEmpty && model.revision == 0)
+            selectText()
+            if strike {
+                state.strikeSelection()
+            } else {
+                state.beginComment()
+                state.draft!.text="確認"
+                state.commitEditing()
+            }
+            state.commitEditing()
+            precondition(!state.editing && page.annotations.count == 1)
+            let note=page.annotations[0]
+            if !strike { note.setValue("left",forAnnotationKey:ReviewDocument.sideKey) }
+            let revision=model.revision
+            openNote()
+            state.draft!.color = .blue
+            state.endEditing()
+            state.commitEditing()
+            precondition(model.revision == revision)
+            openNote()
+            state.commitEditing()
+            precondition(model.revision == revision)
+            if !strike {
+                openNote()
+                state.draft!.text=""
+                state.commitEditing()
+                precondition(note.contents == "確認" && model.revision == revision)
+            }
+            openNote()
+            state.draft!.color = .green
+            state.commitEditing()
+            precondition(model.revision > revision && page.annotations.count == 1)
+            if !strike { precondition(note.value(forAnnotationKey:ReviewDocument.sideKey) as? String == "left") }
+            openNote()
+            state.deleteActive()
+            state.commitEditing()
+            precondition(!state.editing && page.annotations.isEmpty && state.removal?.annotation === note)
+            refresh()
+            state.undoDeletion()
+            state.undoDeletion()
+            precondition(page.annotations.count == 1 && page.annotations.first === note && state.removal == nil)
+            openNote()
+            state.endEditing()
+        }
+        print("PASS: blank and unchanged drafts, cancel, recolor, common deletion and undo for both annotation types")
     }
 
     static func checkDrag(_ data:Data) throws {
@@ -125,7 +202,8 @@ import PDFKit
         precondition(view.currentSelection!.string!.hasPrefix("部分"))
         precondition(view.currentSelection!.string!.hasSuffix("途"))
         state.selectRegion(from:end,to:start,finished:true)
-        precondition(state.editing && state.selectedLines.count == 2)
+        precondition(!state.editing && !state.choosingRegion && state.selectedLines.count == 2)
+        state.beginComment()
         precondition(state.selectedText == "部分へコメントを追加します。\n二行目の途")
         let lines=state.selectedLines
         let note=model.add(on:model.pdf.page(at:0)!,selection:state.selectedBounds,lines:lines)
@@ -140,7 +218,8 @@ import PDFKit
         state.startRegionSelection()
         let singleEnd=center("追")
         state.selectRegion(from:start,to:singleEnd,finished:true)
-        precondition(state.editing && state.selectedText == "部分へコメントを追")
+        precondition(!state.editing && state.selectedText == "部分へコメントを追")
+        state.beginComment()
         state.endEditing()
         precondition(state.selectedText == nil && state.selectedLines.isEmpty)
         view.setCurrentSelection(pdf.findString("二行目",withOptions:[]).first!,animate:false)

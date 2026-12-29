@@ -1,6 +1,30 @@
 import SwiftUI
 import PDFKit
 
+// Keep the draft alive until the popover binding reports an outside click.
+// Dismissing a color picker or a font menu must not commit a partial edit.
+final class AnnotationDraft: ObservableObject {
+    static let red=Color(red:0.706,green:0.227,blue:0.259)
+    let annotation:PDFAnnotation?
+    let sourceWriting:WritingDirection
+    let initialColor:Color
+    @Published var text:String
+    @Published var color:Color
+    @Published var writing:WritingDirection
+    @Published var font:CommentFont
+    var isStrike:Bool { annotation?.isReviewStrike == true }
+
+    init(annotation:PDFAnnotation?, source:WritingDirection) {
+        self.annotation=annotation
+        sourceWriting=source
+        text=annotation?.contents ?? ""
+        initialColor=annotation.map { Color($0.color.withAlphaComponent(1)) } ?? Self.red
+        color=initialColor
+        writing=source.commentDirection(for:annotation)
+        font=annotation?.commentFont ?? UserDefaults.standard.string(forKey:"newCommentFont").flatMap(CommentFont.init(rawValue:)) ?? .textbook
+    }
+}
+
 final class WorkspaceState: ObservableObject {
     @Published var pageIndex = 0
     @Published var showsMargins = false
@@ -15,9 +39,16 @@ final class WorkspaceState: ObservableObject {
     @Published var choosingRegion = false
     @Published var draggingRegion = false
     @Published var selectedWriting:WritingDirection = .unknown
-    @Published var active: PDFAnnotation?
+    @Published private(set) var draft:AnnotationDraft?
+    var active:PDFAnnotation? { draft?.annotation }
+    var editing:Bool { draft != nil }
+    struct Removal:Identifiable {
+        let id=UUID()
+        let annotation:PDFAnnotation
+        let page:PDFPage
+    }
+    @Published var removal:Removal?
     @Published var rendered: A3Exporter.Rendered?
-    @Published var editing = false
     @Published var editorAnchor = CGRect(x: 0, y: 0, width: 1, height: 1)
     @Published var error: String?
     var needsFit = true
@@ -31,7 +62,6 @@ final class WorkspaceState: ObservableObject {
 
     func beginComment() {
         guard !editing, !draggingRegion else { return }
-        active=nil
         if !choosingRegion, selectedBounds == nil, let view=pdfView, let selection=view.currentSelection {
             // The toolbar can be tapped before PDFKit's selection notification arrives.
             captureText(selection,in:view)
@@ -46,7 +76,7 @@ final class WorkspaceState: ObservableObject {
             }
         }
         else if let view=pdfView { editorAnchor=CGRect(x:view.bounds.midX,y:view.bounds.midY,width:1,height:1) }
-        editing=true
+        draft=AnnotationDraft(annotation:nil,source:selectedWriting)
     }
 
     func startRegionSelection() {
@@ -107,7 +137,7 @@ final class WorkspaceState: ObservableObject {
            captureText(selection,in:view,detectWriting:finished) {
             draggingRegion = !finished
             view.setCurrentSelection(selection,animate:false)
-            if finished { beginComment() }
+            if finished { choosingRegion=false }
             return
         }
         if selectedKind == .text && !selectedLines.isEmpty { view.clearSelection() }
@@ -175,9 +205,54 @@ final class WorkspaceState: ObservableObject {
         selectedKind = .text; choosingRegion=false; draggingRegion=false
     }
 
+    func strikeSelection() {
+        guard !editing, selectedKind == .text, !selectedLines.isEmpty, let source,
+              let page=source.pdf.page(at:sourcePageIndex) else { return }
+        source.strike(on:page,lines:selectedLines,vertical:selectedWriting.vertical,color:PlatformColor(AnnotationDraft.red))
+        endEditing()
+    }
+
+    func commitEditing() {
+        guard let draft else { return }
+        defer { endEditing() }
+        guard let source, let page=source.pdf.page(at:sourcePageIndex) else { return }
+        if draft.isStrike {
+            guard draft.color != draft.initialColor else { return }
+        } else {
+            guard !draft.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
+            if let active, draft.text == active.contents, draft.color == draft.initialColor,
+               draft.font == active.commentFont, draft.writing == draft.sourceWriting.commentDirection(for:active) { return }
+        }
+        let note=active ?? source.add(on:page,selection:selectedBounds,kind:selectedKind,lines:selectedLines)
+        if !draft.isStrike {
+            note.contents=draft.text
+            note.setValue(draft.sourceWriting.rawValue,forAnnotationKey:ReviewDocument.writingKey)
+            note.setValue(draft.writing.rawValue,forAnnotationKey:ReviewDocument.commentWritingKey)
+            note.commentFont=draft.font
+            if active == nil { UserDefaults.standard.set(draft.font.rawValue,forKey:"newCommentFont") }
+        }
+        if active == nil || draft.color != draft.initialColor { note.color=PlatformColor(draft.color) }
+        note.modificationDate=Date()
+        source.changed()
+    }
+
+    func deleteActive() {
+        guard let active, let page=active.page else { return }
+        removal=Removal(annotation:active,page:page)
+        endEditing()
+        page.removeAnnotation(active)
+        source?.changed()
+    }
+
+    func undoDeletion() {
+        guard let removal, let source, removal.page.document === source.pdf else { return }
+        self.removal=nil
+        removal.page.addAnnotation(removal.annotation)
+        source.changed()
+    }
+
     func endEditing() {
-        editing=false
-        active=nil
+        draft=nil
         clearSelection()
         pdfView?.clearSelection()
     }
@@ -196,23 +271,30 @@ final class WorkspaceState: ObservableObject {
         }
     }
 
+    #if os(macOS)
+    static let actionSide:CGFloat=36
+    #else
+    static let actionSide:CGFloat=44
+    #endif
+    static let actionSize=CGSize(width:actionSide*2+9,height:actionSide+8)
+
     static func actionPosition(for anchor: CGRect, in size: CGSize, occupied: (CGRect)->Bool = { _ in false }) -> CGPoint? {
-        let visible = anchor.intersection(CGRect(origin:.zero,size:size))
-        let inset: CGFloat = 26
-        guard !visible.isEmpty, size.width >= inset*2, size.height >= inset*2 else { return nil }
-        let x = min(max(visible.maxX-inset, inset), size.width-inset)
-        let y = min(max(visible.midY,inset),size.height-inset)
-        let safe=CGRect(origin:.zero,size:size).insetBy(dx:inset-1,dy:inset-1)
+        let visible=anchor.intersection(CGRect(origin:.zero,size:size))
+        let dx=actionSize.width/2+4, dy=actionSize.height/2+4
+        guard !visible.isEmpty, size.width>=2*dx, size.height>=2*dy else { return nil }
+        let x=min(max(visible.maxX-dx,dx),size.width-dx)
+        let y=min(max(visible.midY,dy),size.height-dy)
         let candidates=[
-            CGPoint(x:visible.maxX+inset,y:y),
-            CGPoint(x:x,y:visible.minY-inset),
-            CGPoint(x:x,y:visible.maxY+inset),
-            CGPoint(x:visible.minX-inset,y:y)
-        ].filter { safe.contains($0) }
+            CGPoint(x:visible.maxX+dx,y:y),
+            CGPoint(x:x,y:visible.minY-dy),
+            CGPoint(x:x,y:visible.maxY+dy),
+            CGPoint(x:visible.minX-dx,y:y)
+        ].filter { $0.x>=dx && $0.x<=size.width-dx && $0.y>=dy && $0.y<=size.height-dy }
         let free=candidates.first { point in
-            !occupied(CGRect(x:point.x-20,y:point.y-20,width:40,height:40))
+            !occupied(CGRect(x:point.x-actionSize.width/2,y:point.y-actionSize.height/2,
+                             width:actionSize.width,height:actionSize.height))
         }
-        return free ?? candidates.first ?? CGPoint(x:x,y:size.height-inset)
+        return free ?? candidates.first ?? CGPoint(x:x,y:size.height-dy)
     }
 
     private func locationInSource() -> (page:Int,point:CGPoint)? {
@@ -284,9 +366,9 @@ final class WorkspaceState: ObservableObject {
         pdfView?.go(to: page)
     }
     func hit(_ note: PDFAnnotation) {
-        guard let p = note.value(forAnnotationKey: A3Exporter.sourcePageKey) as? Int,
+        guard !editing, let source, let p = note.value(forAnnotationKey: A3Exporter.sourcePageKey) as? Int,
               let a = note.value(forAnnotationKey: A3Exporter.sourceIndexKey) as? Int,
-              let page = source?.pdf.page(at: p), page.annotations.indices.contains(a) else { return }
+              let page = source.pdf.page(at: p), page.annotations.indices.contains(a) else { return }
         if let view=pdfView, let displayedPage=note.page {
             if let index=view.document?.index(for:displayedPage) { pageIndex=index }
             var rect=view.convert(note.bounds, from:displayedPage)
@@ -296,17 +378,18 @@ final class WorkspaceState: ObservableObject {
             editorAnchor=rect
         }
         selectedLines=[]; selectedText=nil
-        active = page.annotations[a]
-        selectedKind=CommentAnchorKind(rawValue:active?.value(forAnnotationKey:ReviewDocument.anchorKindKey) as? String ?? "text") ?? .text
-        selectedBounds=active?.bounds
-        if let view=pdfView, let sheet=rendered?.sheets[safe:pageIndex],let displayedPage=view.document?.page(at:pageIndex),let active {
+        let active=page.annotations[a]
+        selectedKind=CommentAnchorKind(rawValue:active.value(forAnnotationKey:ReviewDocument.anchorKindKey) as? String ?? "text") ?? .text
+        selectedBounds=active.bounds
+        if let view=pdfView, let sheet=rendered?.sheets[safe:pageIndex],let displayedPage=view.document?.page(at:pageIndex) {
             var rect=view.convert(active.bounds.applying(sheet.transform),from:displayedPage)
             #if os(macOS)
             if !view.isFlipped { rect.origin.y=view.bounds.height-rect.maxY }
             #endif
             selectionAnchor=rect
         }
-        choosingRegion=false; editing = true
+        choosingRegion=false
+        draft=AnnotationDraft(annotation:active,source:source.sourceWriting(of:active,on:page))
     }
 }
 
@@ -378,10 +461,10 @@ final class PDFCoordinator: NSObject {
         })
         #else
         view.installPointer(delegate:self)
-        view.onCommentSelection = { [weak self,weak view] selection in
+        view.onCommentSelection = { [weak self,weak view] selection,strike in
             guard let state=self?.state,let view,!state.choosingRegion,
                   state.captureText(selection,in:view) else { return }
-            state.beginComment()
+            if strike { state.strikeSelection() } else { state.beginComment() }
         }
         #endif
         for name in [Notification.Name.PDFViewSelectionChanged, .PDFViewScaleChanged] {
@@ -417,9 +500,17 @@ final class ReviewPDFView: PDFView {
             item.target=self
             item.image=NSImage(systemSymbolName:"plus.bubble",accessibilityDescription:nil)
             menu.insertItem(.separator(),at:0)
+            let strike=NSMenuItem(title:"取り消し線",action:#selector(strikeSelectedText),keyEquivalent:"")
+            strike.target=self
+            strike.image=NSImage(systemSymbolName:"strikethrough",accessibilityDescription:nil)
+            menu.insertItem(strike,at:0)
             menu.insertItem(item,at:0)
         }
         return menu
+    }
+    @objc private func strikeSelectedText() {
+        guard let selection=currentSelection, let workspace, workspace.captureText(selection,in:self) else { return }
+        workspace.strikeSelection()
     }
     @objc private func addSelectionComment() { onAddComment?() }
     var choosingRegion=false
@@ -542,8 +633,12 @@ extension PDFCoordinator: UIPointerInteractionDelegate, UIGestureRecognizerDeleg
     }
 
     func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer, shouldReceive touch:UITouch) -> Bool {
-        guard !state.choosingRegion, !state.draggingRegion, let view=state.pdfView else { return false }
+        guard !state.choosingRegion, !state.draggingRegion, !state.editing, let view=state.pdfView else { return false }
         let point=touch.location(in:view)
+        if gestureRecognizer is UITapGestureRecognizer {
+            guard let page=view.page(for:point,nearest:false) else { return false }
+            return page.reviewComment(at:view.convert(point,to:page)) != nil
+        }
         guard let target=state.dragTarget(at:point), target.glyph == nil else { return false }
         areaStart=(target.page,point)
         return true
@@ -551,7 +646,12 @@ extension PDFCoordinator: UIPointerInteractionDelegate, UIGestureRecognizerDeleg
 
     func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,
                            shouldBeRequiredToFailBy other:UIGestureRecognizer) -> Bool {
-        other is UIPanGestureRecognizer || other is UILongPressGestureRecognizer
+        // A tap on our annotation should open just one editor. Let PDFKit
+        // keep its selection menu on ordinary text and all its other gestures.
+        if gestureRecognizer is UITapGestureRecognizer {
+            return (other as? UITapGestureRecognizer)?.numberOfTapsRequired == 1
+        }
+        return other is UIPanGestureRecognizer || other is UILongPressGestureRecognizer
     }
 
     @objc func dragFigure(_ pan:UIPanGestureRecognizer) {
@@ -572,16 +672,19 @@ extension PDFCoordinator: UIPointerInteractionDelegate, UIGestureRecognizerDeleg
 
 final class ReviewPDFView: PDFView {
     var onHit: ((PDFAnnotation) -> Void)?
-    var onCommentSelection: ((PDFSelection) -> Void)?
+    var onCommentSelection: ((PDFSelection,Bool) -> Void)?
 
     override func buildMenu(with builder: UIMenuBuilder) {
         super.buildMenu(with:builder)
         guard builder.system == .context, let selection=currentSelection?.copy() as? PDFSelection,
               !(selection.string ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
         let add=UIAction(title:"コメントを追加",image:UIImage(systemName:"plus.bubble")) { [weak self] _ in
-            self?.onCommentSelection?(selection)
+            self?.onCommentSelection?(selection,false)
         }
-        builder.insertChild(UIMenu(options:.displayInline,children:[add]),atStartOfMenu:.root)
+        let strike=UIAction(title:"取り消し線",image:UIImage(systemName:"strikethrough")) { [weak self] _ in
+            self?.onCommentSelection?(selection,true)
+        }
+        builder.insertChild(UIMenu(options:.displayInline,children:[add,strike]),atStartOfMenu:.root)
     }
 
     private var textPointer:UIPointerInteraction?
@@ -617,11 +720,11 @@ final class ReviewPDFView: PDFView {
         for child in view.subviews { useSystemPointer(in:child) }
     }
 
-    func installTap() {
-        let tap = UITapGestureRecognizer(target: self, action: #selector(hitComment(_:)))
-        tap.cancelsTouchesInView = false; tap.delegate = self; addGestureRecognizer(tap)
+    func installTap(delegate:PDFCoordinator) {
+        let tap = UITapGestureRecognizer(target:self,action:#selector(hitComment(_:)))
+        tap.delegate=delegate
+        addGestureRecognizer(tap)
     }
-    override func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
     @objc func hitComment(_ recognizer: UITapGestureRecognizer) {
         let point = recognizer.location(in: self)
         guard let page = page(for: point, nearest: false),
@@ -641,7 +744,7 @@ func configure(_ view: ReviewPDFView, coordinator: PDFCoordinator) {
     view.installTap()
     #else
     view.backgroundColor = .secondarySystemBackground
-    view.installTap()
+    view.installTap(delegate:coordinator)
     #endif
     coordinator.connect(view)
 }

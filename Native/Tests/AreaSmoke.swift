@@ -59,7 +59,7 @@ import PDFKit
             precondition(restored.value(forAnnotationKey:ReviewDocument.anchorKindKey) as? String == "area")
             precondition(abs(restored.bounds.minX-source.minX)<0.01 && restored.contents==note.contents)
             if rotation == 0 { try exported.write(to:URL(fileURLWithPath:root+"/tmp/pdfs/figure-source_添削済.pdf")) }
-            state.editing=false;state.clearSelection()
+            state.endEditing()
             let outside=sheet.target.insetBy(dx:-100,dy:-100)
             state.captureRegion(view,page:page,rect:outside,kind:.area)
             precondition(abs(state.selectedBounds!.width-595)<0.01 && abs(state.selectedBounds!.height-842)<0.01)

@@ -33,7 +33,7 @@ import PDFKit
         precondition(state.active === point && state.editing)
         state.toggleMargins()
         precondition(!state.showsMargins,"cannot hide an active draft by switching presentation")
-        state.editing=false;state.active=nil
+        state.endEditing()
         state.pageIndex=1
         state.toggleMargins()
         precondition(state.showsMargins && state.sourcePageIndex == 1)

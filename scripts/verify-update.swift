@@ -28,3 +28,39 @@ try require(archive.count == Int(length),"Wrong enclosure length")
 try require(key.isValidSignature(signature,for:archive),"Update signature did not match host public key")
 try require(archive == Data(contentsOf:local),"Remote archive differs from local archive")
 print("PASS: signed update matches local archive at",location)
+
+// Inspect the signed download without leaving a second application in the project.
+func checkDownloadedApp(_ data: Data) throws {
+    let files = FileManager.default
+    let work = files.temporaryDirectory.appendingPathComponent("Tensaku-\(UUID().uuidString).noindex")
+    try files.createDirectory(at:work,withIntermediateDirectories:false)
+    defer {
+        do { try files.removeItem(at:work) }
+        catch { fputs("Could not remove \(work.path): \(error)\n",stderr) }
+    }
+    func run(_ tool:String, _ arguments:[String]) throws {
+        let process=Process()
+        process.executableURL=URL(fileURLWithPath:tool)
+        process.arguments=arguments
+        try process.run()
+        process.waitUntilExit()
+        try require(process.terminationStatus == 0,"\(tool) failed")
+    }
+    let zip=work.appendingPathComponent("download.zip")
+    let app=work.appendingPathComponent("添削ノート.app")
+    try data.write(to:zip)
+    try run("/usr/bin/ditto",["-x","-k",zip.path,work.path])
+    // Gatekeeper may register the copy it just assessed. Remove that path only.
+    let registry="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    defer {
+        if files.isExecutableFile(atPath:registry) {
+            try? run(registry,["-u",app.path])
+        }
+    }
+    try run("/usr/bin/codesign",["--verify","--deep","--strict",app.path])
+    try run("/usr/sbin/spctl",["--assess","--type","execute",app.path])
+    try run("/usr/bin/xcrun",["stapler","validate",app.path])
+    try require(Bundle(url:app)?.bundleIdentifier == "io.github.mani1261790.TensakuNote","Unexpected bundle identifier")
+}
+try checkDownloadedApp(archive)
+print("PASS: downloaded app signature, Gatekeeper and stapled ticket")

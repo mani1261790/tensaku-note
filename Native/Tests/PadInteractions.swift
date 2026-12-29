@@ -8,6 +8,13 @@ final class PadInteractions: XCTestCase {
         add(shot)
     }
 
+    @MainActor private func dismiss(_ app:XCUIApplication) {
+        // A point near the right edge puts the editor over that side of the page.
+        let input=app.textViews["コメント本文"].firstMatch.frame
+        let x:CGFloat=input.midX < app.frame.midX ? 0.94 : 0.06
+        app.coordinate(withNormalizedOffset:CGVector(dx:x,dy:0.30)).tap()
+    }
+
     @MainActor func testAnnotateText() {
         continueAfterFailure=false
         XCUIDevice.shared.orientation = .portrait
@@ -30,6 +37,10 @@ final class PadInteractions: XCTestCase {
         add.tap()
         XCTAssertTrue(app.buttons["stopRegion"].firstMatch.waitForExistence(timeout:12))
         start.press(forDuration:0.2,thenDragTo:end)
+        let comment=app.buttons["commentSelection"].firstMatch
+        XCTAssertTrue(comment.waitForExistence(timeout:10))
+        XCTAssertTrue(app.buttons["addStrike"].firstMatch.exists)
+        comment.tap()
         let quote=app.staticTexts["selectedText"].firstMatch
         XCTAssertTrue(quote.waitForExistence(timeout:12))
         XCTAssertEqual(quote.label,"イベント")
@@ -38,9 +49,16 @@ final class PadInteractions: XCTestCase {
         XCTAssertFalse(app.buttons["自動（横）"].exists)
         let font=app.buttons["commentFont"].firstMatch
         XCTAssertTrue(font.waitForExistence(timeout:5))
-        font.tap()
-        app.buttons["丸ゴシック体"].firstMatch.tap()
-        XCTAssertTrue(font.label.contains("丸ゴシック体"),font.label)
+        func selectFont(_ name:String) {
+            // The menu trigger itself has the saved font as its label on repeat runs.
+            if font.label == name { return }
+            font.tap()
+            let option=app.buttons.matching(NSPredicate(format:"label == %@ AND identifier != %@",name,"commentFont")).firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout:5))
+            option.tap()
+            XCTAssertTrue(app.buttons.matching(NSPredicate(format:"identifier == %@ AND label == %@","commentFont",name)).firstMatch.waitForExistence(timeout:5))
+        }
+        selectFont("丸ゴシック体")
         input.tap()
         input.typeText("Check wording.")
         XCTAssertFalse(app.buttons["addStrike"].firstMatch.exists)
@@ -49,7 +67,7 @@ final class PadInteractions: XCTestCase {
         vertical.tap()
         XCTAssertTrue(vertical.isSelected)
         capture("iPad-writing")
-        app.buttons["applyAnnotation"].firstMatch.tap()
+        dismiss(app)
         XCTAssertTrue(input.waitForNonExistence(timeout:12))
         capture("iPad-text-underline")
         XCTAssertTrue(heading.waitForExistence(timeout:12))
@@ -60,22 +78,38 @@ final class PadInteractions: XCTestCase {
         XCTAssertTrue(vertical.isSelected)
         app.buttons["横書き"].firstMatch.tap()
         XCTAssertTrue(app.buttons["横書き"].firstMatch.isSelected)
-        font.tap()
-        app.buttons["明朝体"].firstMatch.tap()
-        app.buttons["cancelAnnotation"].firstMatch.tap()
+        selectFont("明朝体")
+        dismiss(app)
         XCTAssertTrue(input.waitForNonExistence(timeout:12))
 
-        // A cancelled edit must not change the remembered style for a new note.
+        headingPoint(0.38).tap()
+        XCTAssertTrue(input.waitForExistence(timeout:10))
+        XCTAssertTrue(font.label.contains("明朝体"),font.label)
+        XCTAssertTrue(app.buttons["横書き"].firstMatch.isSelected)
+        capture("iPad-comment-edit")
+        app.buttons["deleteAnnotation"].firstMatch.tap()
+        let undo=app.buttons["undoDeletion"].firstMatch
+        XCTAssertTrue(undo.waitForExistence(timeout:10))
+        undo.tap()
+        XCTAssertTrue(undo.waitForNonExistence(timeout:10))
+        headingPoint(0.38).tap()
+        XCTAssertTrue(input.waitForExistence(timeout:10))
+        XCTAssertEqual(input.value as? String,"Check wording.")
+        dismiss(app)
+
+        // Editing an existing note must not change the default for new notes.
         app.terminate()
         app.launch()
         XCTAssertTrue(heading.waitForExistence(timeout:15))
         add.tap()
         XCTAssertTrue(app.buttons["stopRegion"].firstMatch.waitForExistence(timeout:10))
         headingPoint(0.24).press(forDuration:0.2,thenDragTo:headingPoint(0.525))
+        XCTAssertTrue(comment.waitForExistence(timeout:10))
+        comment.tap()
         XCTAssertTrue(font.waitForExistence(timeout:10))
         XCTAssertTrue(font.label.contains("丸ゴシック体"),font.label)
         XCTAssertTrue(app.buttons["横書き"].firstMatch.isSelected)
-        app.buttons["cancelAnnotation"].firstMatch.tap()
+        dismiss(app)
     }
 
     @MainActor func testStrikeOnly() {
@@ -95,13 +129,35 @@ final class PadInteractions: XCTestCase {
         XCTAssertTrue(app.buttons["stopRegion"].firstMatch.waitForExistence(timeout:10))
         point(0.24).press(forDuration:0.2,thenDragTo:point(0.525))
         let input=app.textViews["コメント本文"].firstMatch
-        XCTAssertTrue(input.waitForExistence(timeout:12))
+        let strike=app.buttons["addStrike"].firstMatch
+        XCTAssertTrue(strike.waitForExistence(timeout:12))
+        XCTAssertFalse(input.exists)
         capture("iPad-text-actions")
-        app.buttons["addStrike"].firstMatch.tap()
-        XCTAssertTrue(input.waitForNonExistence(timeout:12))
+        strike.tap()
+        XCTAssertTrue(strike.waitForNonExistence(timeout:12))
+        XCTAssertFalse(input.exists)
         capture("iPad-strike")
         point(0.38).tap()
-        let remove=app.buttons["removeStrike"].firstMatch
+        let remove=app.buttons["deleteAnnotation"].firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout:10))
+        capture("iPad-strike-edit")
+        XCTAssertFalse(app.menuItems["削除"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["削除"].firstMatch.exists)
+        XCTAssertFalse(input.exists)
+        let blue=app.buttons["青"].firstMatch
+        blue.tap()
+        app.coordinate(withNormalizedOffset:CGVector(dx:0.94,dy:0.30)).tap()
+        XCTAssertTrue(remove.waitForNonExistence(timeout:10))
+        point(0.38).tap()
+        XCTAssertTrue(remove.waitForExistence(timeout:10))
+        XCTAssertTrue(blue.isSelected)
+        remove.tap()
+        XCTAssertTrue(remove.waitForNonExistence(timeout:10))
+        let undo=app.buttons["undoDeletion"].firstMatch
+        XCTAssertTrue(undo.waitForExistence(timeout:10))
+        undo.tap()
+        XCTAssertTrue(undo.waitForNonExistence(timeout:10))
+        point(0.38).tap()
         XCTAssertTrue(remove.waitForExistence(timeout:10))
         remove.tap()
         XCTAssertTrue(remove.waitForNonExistence(timeout:10))
@@ -125,7 +181,7 @@ final class PadInteractions: XCTestCase {
         XCTAssertFalse(app.staticTexts["selectedText"].firstMatch.exists)
         input.tap()
         input.typeText("Chart area.")
-        app.buttons["applyAnnotation"].firstMatch.tap()
+        dismiss(app)
         XCTAssertTrue(input.waitForNonExistence(timeout:12))
         XCTAssertFalse(app.buttons["stopRegion"].firstMatch.exists)
     }
@@ -149,10 +205,11 @@ final class PadInteractions: XCTestCase {
         XCTAssertTrue(input.waitForExistence(timeout: 12))
         input.tap()
         input.typeText("Check the scale.")
-        let done = app.buttons["applyAnnotation"].firstMatch
-        XCTAssertTrue(done.isEnabled)
+        for id in ["applyAnnotation","cancelAnnotation","addStrike","commentSettings","deleteAnnotation"] {
+            XCTAssertFalse(app.buttons[id].firstMatch.exists)
+        }
         capture("iPad-editor")
-        done.tap()
+        dismiss(app)
         XCTAssertTrue(input.waitForNonExistence(timeout: 12))
         let margins = app.buttons["toggleMargins"].firstMatch
         margins.tap()
@@ -165,7 +222,7 @@ final class PadInteractions: XCTestCase {
         XCTAssertTrue(app.buttons["stopRegion"].firstMatch.waitForExistence(timeout: 12))
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.74, dy: 0.45)).tap()
         XCTAssertTrue(input.waitForExistence(timeout: 12))
-        app.buttons["cancelAnnotation"].firstMatch.tap()
+        dismiss(app)
         XCTAssertTrue(input.waitForNonExistence(timeout: 12))
     }
 }

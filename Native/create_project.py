@@ -31,6 +31,8 @@ for n,name in [(12,'Debug'),(13,'Release')]:
  add(n,f'isa = XCBuildConfiguration; buildSettings = {{ CLANG_ENABLE_MODULES = YES; SWIFT_VERSION = 5.0; }}; name = {name};')
 for n,name in [(14,'Debug'),(15,'Release')]:
  settings=f'''PRODUCT_BUNDLE_IDENTIFIER = {bundle_id}; PRODUCT_NAME = "$(TARGET_NAME)"; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Info.plist; SDKROOT = macosx; SUPPORTED_PLATFORMS = macosx; MACOSX_DEPLOYMENT_TARGET = 14.0; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; ENABLE_APP_SANDBOX = YES; ENABLE_USER_SELECTED_FILES = readwrite; CODE_SIGN_ENTITLEMENTS = TensakuNoteMac.entitlements; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; "FRAMEWORK_SEARCH_PATHS[sdk=macosx*]" = "$(inherited) $(PROJECT_DIR)/Vendor/Sparkle"; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../Frameworks";'''
+ # Keep the runnable product out of Spotlight when building in the source tree.
+ settings+=' CONFIGURATION_BUILD_DIR = "$(CACHE_ROOT)/TensakuNote.noindex/$(PROJECT_DIR:identifier)/$(CONFIGURATION)";'
  if name=='Debug': settings+=' SWIFT_OPTIMIZATION_LEVEL = "-Onone";'
  add(n,f'isa = XCBuildConfiguration; buildSettings = {{ {settings} }}; name = {name};')
 

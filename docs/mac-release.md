@@ -31,23 +31,40 @@ python3 scripts/configure-updates.py --feed 'https://github.com/mani1261790/tens
 
 設定が無いビルドではSparkleを開始せず、アプリメニューに手動更新の説明を出す。自動チェックは設定可能だが、無断の自動インストールは既定で無効。更新機能はPDFを送信しない。Sandboxは保持し、SparkleのInstaller/Downloaderサービスと限定したMach lookup例外を使用する。
 
+## 作業用アプリの扱い
+
+- ビルド確認には `scripts/build-mac.sh --check` を使う。実行する場合はXcodeの共有スキーム `TensakuNote` を使う。Debug・Releaseの実行用アプリはXcodeのキャッシュ内で別々に上書きし、ビルド後と実行終了後に開発用のパスだけをLaunch Servicesから登録解除する。
+- `scripts/build-mac.sh` は署名後に `output/TensakuNote.zip` を置き換える。署名に失敗した場合は前のZIPを保持する。公証前のZIPは配信しない。
+- `python3 scripts/test-mac-packaging.py` は一時フォルダでDebugビルド、アドホック署名での連続ビルド、署名失敗時の後片付けとZIPの保護を検査する。事前に `scripts/fetch-sparkle.sh` を実行しておく。
+
 ## リリース手順
 
-1. Info.plistの表示バージョンとビルド番号を増加させる。
-2. `scripts/test-mac.sh` を実行する。
-3. `TENSAKU_SIGN_IDENTITY='Developer ID Application: …' scripts/build-mac.sh` で署名する。証明書は環境ごとに指定する。
-4. `ditto -c -k --sequesterRsrc --keepParent 'output/添削ノート.app' output/releases/TensakuNote-VERSION.zip` でZIP化し、自分のnotarytool Keychainプロファイルを使ってAppleへ公証提出する。
-5. Acceptedを確認後、`xcrun stapler staple 'output/添削ノート.app'` を実行し、ZIPを再作成する。`codesign --verify --deep --strict`、`spctl --assess --type execute`、`xcrun stapler validate` を確認する。
-6. 同じバージョンのZIPを変更せず、`generate_appcast --account "$SPARKLE_ACCOUNT" --link https://github.com/mani1261790/tensaku-note/releases/latest --informational-update-versions '<7' --download-url-prefix https://github.com/mani1261790/tensaku-note/releases/download/vVERSION/ output/releases` でEd25519署名入りappcastを作る。作成ディレクトリには今回配信するアーカイブだけを置く。
-7. GitHub ReleaseにZIPとappcast.xmlを添付する。配信URLから取得できること、サイズ・SHA-256・Ed25519署名が一致することを確認する。
-
-公開先の `latest` が旧版のままにならないよう、リリースの下書きに両ファイルを添付した上で最新版として公開する。次のコマンドで、旧版アプリが参照するフィードからZIPを取得し、公開鍵による署名、サイズ、ローカルのZIPとの完全一致を検証できる。
+1. `Native/Info.plist` の表示バージョンとビルド番号を増やし、`scripts/test-mac.sh` を実行する。
+2. Developer ID証明書が複数ある場合は `TENSAKU_SIGN_IDENTITY` に対象を指定する。`NOTARY_PROFILE` は自分のnotarytoolキーチェーンプロファイル名を指定する。
+3. 次の手順で署名、公証、チケットの添付、Gatekeeperの検査まで行う。成功するとバージョン別の配布用ZIPが残る。既存の配布用ZIPは上書きしない。
 
 ```sh
-swift scripts/verify-update.swift '/Applications/添削ノート.app' output/releases/0.2.5/TensakuNote-0.2.5.zip
+scripts/build-mac.sh --notarize "$NOTARY_PROFILE"
 ```
 
-この検証はアプリを置き換えない。最新版検出の確認には、旧版のSparkleから更新を照会する。
+4. 完成したZIPを変更せず、Sparkleの既存鍵で更新情報を作る。
+
+```sh
+version=$(plutil -extract CFBundleShortVersionString raw -o - Native/Info.plist)
+release="output/releases/$version"
+Native/Vendor/Sparkle/bin/generate_appcast --account "$SPARKLE_ACCOUNT" \
+  --link https://github.com/mani1261790/tensaku-note/releases/latest \
+  --informational-update-versions '<7' \
+  --download-url-prefix "https://github.com/mani1261790/tensaku-note/releases/download/v$version/" "$release"
+```
+
+5. GitHub Releaseの下書きにZIPとappcast.xmlを添付し、最新版として公開する。次のコマンドで公開先の署名、サイズ、ローカルZIPとの完全一致、アプリの署名、公証チケットを確認する。展開先は一時フォルダで、検査後に片付ける。
+
+```sh
+swift scripts/verify-update.swift '/Applications/添削ノート.app' "$release/TensakuNote-$version.zip"
+```
+
+6. 検査だけではインストール済みアプリは変わらない。このMacの更新にはアプリの「アップデートを確認…」を使う。手動更新が必要なら書類を保存して終了し、検証したZIPから `/Applications/添削ノート.app` を置き換える。旧版の保管にはバージョン別の配布ZIPを使う。作業フォルダに旧版や確認用の `.app` を残さない。
 
 公開ソースは秘密鍵・公証資格情報・ユーザーPDFを含めない。Icon ComposerのGUI確認や実アプリ操作が未完了のときは、CLIによる画像出力・ビルド・自動テストと区別して報告する。
 
