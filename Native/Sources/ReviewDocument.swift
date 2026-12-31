@@ -12,7 +12,7 @@ typealias PlatformColor = UIColor
 typealias PlatformFont = UIFont
 #endif
 
-enum CommentAnchorKind: String {
+enum CommentAnchorKind: String, Codable {
     case text, area, point
 }
 
@@ -22,6 +22,15 @@ final class ReviewDocument: ReferenceFileDocument {
     typealias Snapshot = Data
     let pdf: PDFDocument
     @Published var revision = 0
+    @Published var persistenceError: String?
+    private(set) var inputBytes:Data?
+    var documentID = ""
+    var inputDigest = ""
+    var store: ReviewStore?
+    var restoredPage: Int?
+    var restoredDraft = false
+
+    // The viewer owns the file. Only the private working copy gets a store.
 
     init() {
         let data = NSMutableData()
@@ -32,6 +41,7 @@ final class ReviewDocument: ReferenceFileDocument {
         context.endPDFPage()
         context.closePDF()
         pdf = PDFDocument(data: data as Data)!
+        identify(pdf,bytes:data as Data)
     }
 
     required init(configuration: ReadConfiguration) throws {
@@ -39,10 +49,22 @@ final class ReviewDocument: ReferenceFileDocument {
               let document = PDFDocument(data: data), !document.isLocked, document.pageCount > 0 else {
             throw CocoaError(.fileReadCorruptFile)
         }
+        inputBytes=data
         pdf = Self.original(from: document)
+        identify(document, bytes:data)
     }
 
-    init(pdf: PDFDocument) { self.pdf = Self.original(from: pdf) }
+    init(pdf: PDFDocument, bytes:Data? = nil) {
+        inputBytes=bytes
+        self.pdf = Self.original(from: pdf)
+        identify(pdf,bytes:bytes)
+    }
+
+    init(workingPDF:PDFDocument, source:ReviewDocument) {
+        pdf=workingPDF
+        documentID=source.documentID
+        inputDigest=source.inputDigest
+    }
 
     static func original(from displayed: PDFDocument) -> PDFDocument {
         guard let carrier = displayed.page(at: 0)?.annotations.first(where: { $0.value(forAnnotationKey: A3Exporter.sourceDataKey) != nil }),
@@ -53,8 +75,8 @@ final class ReviewDocument: ReferenceFileDocument {
         for i in 0..<displayed.pageCount {
             for note in displayed.page(at: i)?.annotations ?? [] {
                 guard let p = note.value(forAnnotationKey: A3Exporter.sourcePageKey) as? Int,
-                      let a = note.value(forAnnotationKey: A3Exporter.sourceIndexKey) as? Int,
-                      let page = original.page(at: p), page.annotations.indices.contains(a) else { continue }
+                      p >= 0, p < original.pageCount, let page = original.page(at: p),
+                      let a = note.sourceIndex(in:page) else { continue }
                 let key = "\(p):\(a)"
                 if note.contents != page.annotations[a].contents && !updated.contains(key) {
                     page.annotations[a].contents = note.contents
@@ -71,6 +93,7 @@ final class ReviewDocument: ReferenceFileDocument {
     }
 
     func snapshot(contentType: UTType) throws -> Data {
+        if let inputBytes { return inputBytes }
         guard let data = pdf.dataRepresentation() else { throw CocoaError(.fileWriteUnknown) }
         return data
     }
@@ -79,7 +102,16 @@ final class ReviewDocument: ReferenceFileDocument {
         FileWrapper(regularFileWithContents: snapshot)
     }
 
-    func changed() { revision += 1 }
+    func changed() {
+        revision += 1
+        guard let store else { return }
+        do {
+            try store.save(self)
+            persistenceError=nil
+        } catch {
+            persistenceError="この端末に自動保存できませんでした。閉じる前に添削済PDFを書き出してください。\n" + error.localizedDescription
+        }
+    }
 
     func rotate(pageAt index:Int, clockwise:Bool) {
         guard let page=pdf.page(at:index) else { return }
@@ -96,8 +128,7 @@ final class ReviewDocument: ReferenceFileDocument {
 
     func comments(on page: PDFPage) -> [PDFAnnotation] {
         page.annotations.filter {
-            !$0.isReviewStrike && !["Widget", "Link", "Popup"].contains($0.type ?? "") &&
-            ($0.contents != nil || $0.type == "Text")
+            $0.isReviewable && !$0.isReviewStrike
         }
     }
 
@@ -106,15 +137,16 @@ final class ReviewDocument: ReferenceFileDocument {
         return ["left","right","top","bottom"].contains(value ?? "") ? value! : "auto"
     }
 
-    func strike(on page:PDFPage,lines:[CGRect],vertical:Bool,color:PlatformColor) {
+    func strike(on page:PDFPage,lines:[CGRect],vertical:Bool,color:PlatformColor,quote:String?=nil) {
         guard !lines.isEmpty else { return }
         let mark=PDFAnnotation.reviewStrike(lines:lines,vertical:vertical,color:color)
+        if let quote { mark.setValue(quote,forAnnotationKey:Self.quoteKey) }
         page.addAnnotation(mark)
         changed()
     }
 
     @discardableResult
-    func add(on page: PDFPage, side: String = "auto", selection: CGRect?, kind: CommentAnchorKind = .text, lines: [CGRect] = []) -> PDFAnnotation {
+    func add(on page: PDFPage, side: String = "auto", selection: CGRect?, kind: CommentAnchorKind = .text, lines: [CGRect] = [], notify:Bool = true) -> PDFAnnotation {
         let bounds = page.bounds(for: .cropBox)
         let region = selection?.intersection(bounds)
         let hasSelection = region != nil && !region!.isEmpty && !region!.isNull
@@ -132,8 +164,9 @@ final class ReviewDocument: ReferenceFileDocument {
         annotation.modificationDate = Date()
         annotation.commentFont = .textbook
         annotation.setValue(side, forAnnotationKey: Self.sideKey)
+        annotation.reviewID=UUID()
         page.addAnnotation(annotation)
-        changed()
+        if notify { changed() }
         return annotation
     }
 }
@@ -160,6 +193,7 @@ extension PDFAnnotation {
         let mark=PDFAnnotation(bounds:rect,forType:.strikeOut,withProperties:nil)
         mark.setValue(vertical ? "vertical" : "horizontal",forAnnotationKey:strikeKey)
         mark.setReviewLines(lines,vertical:vertical)
+        mark.reviewID=UUID()
         mark.color=color
         mark.modificationDate=Date()
         return mark
@@ -201,10 +235,15 @@ extension CGRect {
     var center: CGPoint { CGPoint(x: midX, y: midY) }
 }
 
-struct ExportedPDF: FileDocument {
-    static var readableContentTypes: [UTType] { [.pdf] }
-    var data: Data
-    init(data: Data) { self.data = data }
-    init(configuration: ReadConfiguration) throws { data = configuration.file.regularFileContents ?? Data() }
+struct ExportedFile: FileDocument {
+    static var readableContentTypes: [UTType] { [.pdf,.json] }
+    let data: Data
+    let type: UTType
+    init(data: Data,type:UTType = .pdf) { self.data=data; self.type=type }
+    init(configuration: ReadConfiguration) throws {
+        guard let bytes=configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        data=bytes
+        type=configuration.contentType
+    }
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
 }

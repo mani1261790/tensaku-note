@@ -156,6 +156,7 @@ struct A3Exporter {
             for (sourceIndex,note) in original.annotations.enumerated() where note.isReviewStrike {
                 let lines=note.reviewLines.map { $0.applying(sheet.transform) }
                 let mark=PDFAnnotation.reviewStrike(lines:lines,vertical:note.strikeVertical != (abs(original.rotation % 180)==90),color:note.color)
+                mark.reviewID=note.reviewID
                 mark.setValue(sheet.sourcePage,forAnnotationKey:sourcePageKey)
                 mark.setValue(sourceIndex,forAnnotationKey:sourceIndexKey)
                 page.addAnnotation(mark)
@@ -213,6 +214,7 @@ struct A3Exporter {
         for (index,rect,source,sourceIndex) in hits {
             let annotation=PDFAnnotation(bounds:rect,forType:.square,withProperties:nil)
             annotation.shouldDisplay=false;annotation.shouldPrint=false
+            annotation.reviewID=source.reviewID
             annotation.contents=source.contents;annotation.color = .clear
             let border=PDFBorder();border.lineWidth=0;annotation.border=border
             annotation.setValue(index,forAnnotationKey:sourcePageKey)
@@ -223,7 +225,7 @@ struct A3Exporter {
         return Rendered(pdf:pdf,sheets:sheets)
     }
 
-    static func render(_ document: ReviewDocument) throws -> Rendered {
+    static func render(_ document: ReviewDocument, embedding:Bool=true) throws -> Rendered {
         var sheets: [Sheet] = []
         var notes: [(Int, CGRect, PDFAnnotation, Int, Int)] = []
         let output = NSMutableData()
@@ -379,6 +381,7 @@ struct A3Exporter {
         for (index, rect, source, sourcePage, sourceIndex) in notes {
             let note = PDFAnnotation(bounds: rect, forType: .square, withProperties: nil)
             note.shouldDisplay = false; note.shouldPrint = false
+            note.reviewID=source.reviewID
             note.contents = source.contents
             note.userName = source.userName
             note.color = .clear
@@ -387,12 +390,15 @@ struct A3Exporter {
             note.setValue(sourceIndex, forAnnotationKey: sourceIndexKey)
             pdf.page(at: index)?.addAnnotation(note)
         }
-        // Keep the original PDF inside the PDF for lossless reopening of this arranged view.
-        // Visible comments are also standard annotations, readable without this private field.
-        let carrier = PDFAnnotation(bounds: .zero, forType: .square, withProperties: nil)
-        carrier.shouldDisplay = false; carrier.shouldPrint = false
-        carrier.setValue(try document.snapshot(contentType: .pdf).base64EncodedString(), forAnnotationKey: sourceDataKey)
-        pdf.page(at: 0)?.addAnnotation(carrier)
+        if embedding {
+            // Keep the original PDF inside the PDF for lossless reopening of this arranged view.
+            // Visible comments are also standard annotations, readable without this private field.
+            let carrier = PDFAnnotation(bounds: .zero, forType: .square, withProperties: nil)
+            carrier.shouldDisplay = false; carrier.shouldPrint = false
+            carrier.setValue(document.documentID,forAnnotationKey:ReviewDocument.documentKey)
+            carrier.setValue(try document.snapshot(contentType: .pdf).base64EncodedString(), forAnnotationKey: sourceDataKey)
+            pdf.page(at: 0)?.addAnnotation(carrier)
+        }
         copyStrikes(from:document,to:pdf,sheets:sheets)
         return Rendered(pdf: pdf, sheets: sheets)
     }

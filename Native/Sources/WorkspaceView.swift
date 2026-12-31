@@ -1,11 +1,16 @@
 import SwiftUI
 import PDFKit
+import UniformTypeIdentifiers
 
 struct WorkspaceView: View {
     @ObservedObject var document: ReviewDocument
     var sourceURL: URL? = nil
     @StateObject private var state = WorkspaceState()
-    @State private var exported: ExportedPDF?
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var importJSON=false
+    @State private var pendingImport:PendingImport?
+    @State private var showResume=false
+    @State private var exported: ExportedFile?
     @State private var exporting = false
     @State private var preparingExport = false
     @State private var exportRevision = 0
@@ -144,22 +149,41 @@ struct WorkspaceView: View {
             }
             .labelStyle(.iconOnly)
             .focusedSceneValue(\.saveReview, state.editing ? nil : savePDF)
-            .onAppear { state.rebuild(document) }
+            .onAppear {
+                state.rebuild(document)
+                showResume=document.restoredDraft
+                if let error=document.persistenceError { state.error=error }
+            }
+            .onChange(of:document.persistenceError) { _,message in
+                if let message { state.error=message }
+            }
+            .onChange(of:state.pageIndex) { _,_ in document.restoredPage=state.sourcePageIndex }
+            .onChange(of:scenePhase) { _,phase in
+                if phase == .background { finishSession() }
+            }
+            .onDisappear { finishSession() }
+            #if os(macOS)
+            .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)) { _ in finishSession() }
+            #endif
             .onChange(of: document.revision) { _,_ in
                 saveConfirmation=nil
                 state.rebuild(document)
             }
             .onChange(of: state.editing) { _,editing in
-                if !editing && savedRevision == document.revision { clearSourceEditFlag() }
+                if !editing && (savedRevision == document.revision || (document.store != nil && document.persistenceError == nil)) { clearSourceEditFlag() }
             }
             .task(id:saveConfirmation) {
                 guard let confirmation=saveConfirmation else { return }
                 try? await Task.sleep(for:.seconds(2))
                 if confirmation == saveConfirmation { saveConfirmation=nil }
             }
-            .fileExporter(isPresented:$exporting,document:exported,contentType:.pdf,defaultFilename:ReviewDocument.reviewFilename(for:sourceURL)) { result in
+            .fileExporter(isPresented:$exporting,document:exported,contentType:exported?.type ?? .pdf,
+                          defaultFilename:ReviewDocument.reviewFilename(for:sourceURL)) { result in
                 switch result {
                 case .success:
+                    guard let exported, exported.type == .pdf else { return }
+                    do { try document.store?.registerExport(exported.data,of:document) }
+                    catch { state.error="PDFは保存しましたが、自動保存との関連付けができませんでした。\n"+error.localizedDescription }
                     savedRevision=exportRevision
                     if savedRevision == document.revision {
                         clearSourceEditFlag()
@@ -169,9 +193,64 @@ struct WorkspaceView: View {
                     state.error=error.localizedDescription
                 }
             }
+            .overlay(alignment:.bottom) {
+                if showResume && !state.editing && state.removal == nil && !state.choosingRegion {
+                    Text("この端末の添削を復元しました")
+                        .padding(.horizontal,16).frame(minHeight:40).actionCapsule()
+                        .padding(.bottom,16).allowsHitTesting(false)
+                }
+            }
+            .task(id:showResume) {
+                guard showResume else { return }
+                try? await Task.sleep(for:.seconds(2))
+                showResume=false
+            }
+            .fileImporter(isPresented:$importJSON,allowedContentTypes:[.json]) { result in
+                do {
+                    let url=try result.get()
+                    let scoped=url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    let data=try ReviewData.read(Data(contentsOf:url))
+                    let current=try document.validate(data)
+                    let added=data.annotations.filter { current[$0.id] == nil }.count
+                    pendingImport=PendingImport(data:data,revision:document.revision,added:added)
+                } catch { state.error=error.localizedDescription }
+            }
+            .alert("添削データを読み込みますか？",isPresented:Binding(
+                get:{pendingImport != nil},set:{if !$0 {pendingImport=nil}}),presenting:pendingImport) { plan in
+                Button("読み込む") {
+                    guard plan.revision == document.revision else {
+                        state.error="添削内容が変わりました。もう一度読み込んでください。"
+                        return
+                    }
+                    do {
+                        try document.apply(plan.data)
+                        state.endEditing()
+                        state.removal=nil
+                    } catch { state.error=error.localizedDescription }
+                }
+                Button("キャンセル",role:.cancel) {}
+            } message: { plan in
+                Text("追加 \(plan.added)件、更新 \(plan.data.annotations.count-plan.added)件、削除 \(plan.data.deleteIDs?.count ?? 0)件。変更はこの端末に自動保存されます。")
+            }
             .alert("処理できませんでした",isPresented:Binding(get:{state.error != nil},set:{if !$0 {state.error=nil}})) {
                 Button("閉じる") { state.error=nil }
             } message: { Text(state.error ?? "") }
+    }
+
+    private struct PendingImport {
+        let data:ReviewData
+        let revision:Int
+        let added:Int
+    }
+
+    private func finishSession() {
+        if state.editing { state.commitEditing() }
+        if document.revision>0 || document.restoredDraft {
+            document.restoredPage=state.sourcePageIndex
+            do { try document.store?.save(document) }
+            catch { document.persistenceError=error.localizedDescription }
+        }
     }
 
     private func clearSourceEditFlag() {
@@ -233,8 +312,20 @@ struct WorkspaceView: View {
                     Label("左へ進む",systemImage:"arrow.left").tag(true)
                 }.pickerStyle(.inline)
             }
-        } label: { Label("表示と回転",systemImage:"ellipsis") }
-        .menuIndicator(.hidden).help("表示倍率・ページ全体の回転・横スクロールの方向")
+            Divider()
+            Button {
+                do {
+                    exported=ExportedFile(data:try document.reviewData().encoded(pretty:true),type:.json)
+                    exporting=true
+                } catch { state.error=error.localizedDescription }
+            } label: { Label("添削データを書き出す（JSON）",systemImage:"square.and.arrow.up") }
+            .accessibilityIdentifier("exportReviewJSON")
+            Button { importJSON=true } label: {
+                Label("添削データを読み込む（JSON）",systemImage:"square.and.arrow.down")
+            }
+            .accessibilityIdentifier("importReviewJSON")
+        } label: { Label("表示と添削データ",systemImage:"ellipsis") }
+        .menuIndicator(.hidden).help("表示倍率・回転・スクロール方向・添削データの入出力")
     }
 
     private func rotate(clockwise:Bool) {
@@ -247,7 +338,7 @@ struct WorkspaceView: View {
         preparingExport=true
         defer { preparingExport=false }
         do {
-            exported=ExportedPDF(data:try A3Exporter.export(document))
+            exported=ExportedFile(data:try A3Exporter.export(document))
             exportRevision=document.revision
             exporting=true
         }

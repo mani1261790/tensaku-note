@@ -2,7 +2,7 @@ import SwiftUI
 import PDFKit
 import CoreText
 
-enum WritingDirection: String, CaseIterable, Identifiable {
+enum WritingDirection: String, Codable, CaseIterable, Identifiable {
     case unknown, horizontalLTR, horizontalRTL, verticalRTL, verticalLTR
     var id:String { rawValue }
     var vertical:Bool { self == .verticalRTL || self == .verticalLTR }
@@ -42,7 +42,7 @@ enum WritingDirection: String, CaseIterable, Identifiable {
     }
 }
 
-enum CommentFont: String, CaseIterable {
+enum CommentFont: String, Codable, CaseIterable {
     case textbook, mincho, gothic, rounded
 
     var title:String {

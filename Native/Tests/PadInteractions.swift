@@ -20,6 +20,7 @@ final class PadInteractions: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         let app=XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP"]
+        app.launchEnvironment["REVIEW_FIXTURE"]=UUID().uuidString
         app.launch()
         let add=app.buttons["addAnnotation"].firstMatch
         XCTAssertTrue(add.waitForExistence(timeout:20))
@@ -97,10 +98,18 @@ final class PadInteractions: XCTestCase {
         XCTAssertEqual(input.value as? String,"Check wording.")
         dismiss(app)
 
-        // Editing an existing note must not change the default for new notes.
+        // Reopen the original without exporting the changes first.
         app.terminate()
         app.launch()
         XCTAssertTrue(heading.waitForExistence(timeout:15))
+        headingPoint(0.38).tap()
+        XCTAssertTrue(input.waitForExistence(timeout:10))
+        XCTAssertEqual(input.value as? String,"Check wording.")
+        XCTAssertTrue(font.label.contains("明朝体"),font.label)
+        capture("iPad-restored")
+        dismiss(app)
+        XCTAssertTrue(input.waitForNonExistence(timeout:10))
+        // Editing an existing note must not change the default for new notes.
         add.tap()
         XCTAssertTrue(app.buttons["stopRegion"].firstMatch.waitForExistence(timeout:10))
         headingPoint(0.24).press(forDuration:0.2,thenDragTo:headingPoint(0.525))

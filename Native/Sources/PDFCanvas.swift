@@ -208,7 +208,8 @@ final class WorkspaceState: ObservableObject {
     func strikeSelection() {
         guard !editing, selectedKind == .text, !selectedLines.isEmpty, let source,
               let page=source.pdf.page(at:sourcePageIndex) else { return }
-        source.strike(on:page,lines:selectedLines,vertical:selectedWriting.vertical,color:PlatformColor(AnnotationDraft.red))
+        source.strike(on:page,lines:selectedLines,vertical:selectedWriting.vertical,
+                      color:PlatformColor(AnnotationDraft.red),quote:selectedText)
         endEditing()
     }
 
@@ -223,9 +224,12 @@ final class WorkspaceState: ObservableObject {
             if let active, draft.text == active.contents, draft.color == draft.initialColor,
                draft.font == active.commentFont, draft.writing == draft.sourceWriting.commentDirection(for:active) { return }
         }
-        let note=active ?? source.add(on:page,selection:selectedBounds,kind:selectedKind,lines:selectedLines)
+        let note=active ?? source.add(on:page,selection:selectedBounds,kind:selectedKind,lines:selectedLines,notify:false)
         if !draft.isStrike {
             note.contents=draft.text
+            if active == nil, let selectedText {
+                note.setValue(selectedText,forAnnotationKey:ReviewDocument.quoteKey)
+            }
             note.setValue(draft.sourceWriting.rawValue,forAnnotationKey:ReviewDocument.writingKey)
             note.setValue(draft.writing.rawValue,forAnnotationKey:ReviewDocument.commentWritingKey)
             note.commentFont=draft.font
@@ -343,7 +347,7 @@ final class WorkspaceState: ObservableObject {
     }
 
     func rebuild(_ document: ReviewDocument) {
-        var originalPage=sourcePageIndex
+        var originalPage=rendered == nil ? (document.restoredPage ?? 0) : sourcePageIndex
         if let location=locationInSource() {
             originalPage=location.page
             pendingLocation=location.point
@@ -351,7 +355,7 @@ final class WorkspaceState: ObservableObject {
         source = document
         horizontal = document.pdf.page(at:0)?.isReviewLandscape ?? false
         do {
-            let next=try showsMargins ? A3Exporter.render(document) : A3Exporter.renderOriginal(document)
+            let next=try showsMargins ? A3Exporter.render(document,embedding:false) : A3Exporter.renderOriginal(document)
             let nextIndex=next.sheets.firstIndex { $0.sourcePage == originalPage } ?? 0
             if let old=rendered?.sheets[safe:pageIndex],let new=next.sheets[safe:nextIndex],old.target.size != new.target.size {
                 needsFit=true
@@ -367,8 +371,8 @@ final class WorkspaceState: ObservableObject {
     }
     func hit(_ note: PDFAnnotation) {
         guard !editing, let source, let p = note.value(forAnnotationKey: A3Exporter.sourcePageKey) as? Int,
-              let a = note.value(forAnnotationKey: A3Exporter.sourceIndexKey) as? Int,
-              let page = source.pdf.page(at: p), page.annotations.indices.contains(a) else { return }
+              p >= 0, p < source.pdf.pageCount,
+              let page = source.pdf.page(at: p), let a=note.sourceIndex(in:page) else { return }
         if let view=pdfView, let displayedPage=note.page {
             if let index=view.document?.index(for:displayedPage) { pageIndex=index }
             var rect=view.convert(note.bounds, from:displayedPage)

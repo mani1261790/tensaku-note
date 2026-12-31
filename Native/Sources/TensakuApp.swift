@@ -24,7 +24,19 @@ struct TensakuApp: App {
 #if IPAD_UI_FIXTURE && targetEnvironment(simulator)
 // The simulator test launches directly into the editor without access to Files.
 private struct PadFixture: View {
-    @StateObject private var document = ReviewDocument(pdf:makePage())
+    @StateObject private var document = makeDocument()
+    static func makeDocument() -> ReviewDocument {
+        guard let name=ProcessInfo.processInfo.environment["REVIEW_FIXTURE"],
+              let id=UUID(uuidString:name) else { return ReviewDocument(pdf:makePage()) }
+        let dir=URL.temporaryDirectory.appendingPathComponent(id.uuidString)
+        let url=dir.appendingPathComponent("original.pdf")
+        try! FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        if !FileManager.default.fileExists(atPath:url.path) {
+            try! makePage().dataRepresentation()!.write(to:url)
+        }
+        let data=try! Data(contentsOf:url)
+        return ReviewStore(directory:dir).open(ReviewDocument(pdf:PDFDocument(data:data)!,bytes:data))
+    }
     var body: some View { NavigationStack { WorkspaceView(document:document).navigationTitle("参加者の推移") } }
 
     static func makePage() -> PDFDocument {
@@ -66,8 +78,13 @@ private struct ReviewSession: View {
     init(source:ReviewDocument,sourceURL:URL?) {
         self.sourceURL=sourceURL
         // Keep edits separate from the file managed by DocumentGroup/autosave.
-        let copy=PDFDocument(data:source.pdf.dataRepresentation()!)!
-        _working=StateObject(wrappedValue:ReviewDocument(pdf:copy))
+        _working=StateObject(wrappedValue:ReviewStore.shared.open(source))
     }
-    var body:some View { WorkspaceView(document:working,sourceURL:sourceURL) }
+    var body:some View {
+        if working.pdf.pageCount == 0, let reason=working.persistenceError {
+            ContentUnavailableView("原稿を開けませんでした",systemImage:"doc",description:Text(reason))
+        } else {
+            WorkspaceView(document:working,sourceURL:sourceURL)
+        }
+    }
 }
