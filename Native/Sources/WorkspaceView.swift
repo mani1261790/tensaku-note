@@ -34,7 +34,7 @@ struct WorkspaceView: View {
         })
     }
 
-    var body: some View {
+    private var canvas: some View {
         PDFCanvas(state: state)
             .overlay {
                 GeometryReader { geometry in
@@ -100,6 +100,10 @@ struct WorkspaceView: View {
             #if os(macOS)
             .frame(minWidth: 800, minHeight: 500)
             #endif
+    }
+
+    private var workspace: some View {
+        canvas
             .toolbar {
                 if count > 1 {
                     ToolbarItemGroup(placement:.principal) {
@@ -149,6 +153,10 @@ struct WorkspaceView: View {
             }
             .labelStyle(.iconOnly)
             .focusedSceneValue(\.saveReview, state.editing ? nil : savePDF)
+    }
+
+    private var session: some View {
+        workspace
             .onAppear {
                 state.rebuild(document)
                 showResume=document.restoredDraft
@@ -177,6 +185,10 @@ struct WorkspaceView: View {
                 try? await Task.sleep(for:.seconds(2))
                 if confirmation == saveConfirmation { saveConfirmation=nil }
             }
+    }
+
+    var body: some View {
+        session
             .fileExporter(isPresented:$exporting,document:exported,contentType:exported?.type ?? .pdf,
                           defaultFilename:ReviewDocument.reviewFilename(for:sourceURL)) { result in
                 switch result {
@@ -216,32 +228,52 @@ struct WorkspaceView: View {
                     pendingImport=PendingImport(data:data,revision:document.revision,added:added)
                 } catch { state.error=error.localizedDescription }
             }
-            .alert("添削データを読み込みますか？",isPresented:Binding(
-                get:{pendingImport != nil},set:{if !$0 {pendingImport=nil}}),presenting:pendingImport) { plan in
-                Button("読み込む") {
-                    guard plan.revision == document.revision else {
-                        state.error="添削内容が変わりました。もう一度読み込んでください。"
-                        return
-                    }
-                    do {
-                        try document.apply(plan.data)
-                        state.endEditing()
-                        state.removal=nil
-                    } catch { state.error=error.localizedDescription }
-                }
+            .alert("添削データを読み込みますか？", isPresented:importPresented,
+                   presenting:pendingImport) { plan in
+                Button("読み込む") { applyImport(plan) }
                 Button("キャンセル",role:.cancel) {}
             } message: { plan in
-                Text("追加 \(plan.added)件、更新 \(plan.data.annotations.count-plan.added)件、削除 \(plan.data.deleteIDs?.count ?? 0)件。変更はこの端末に自動保存されます。")
+                Text(plan.summary)
             }
-            .alert("処理できませんでした",isPresented:Binding(get:{state.error != nil},set:{if !$0 {state.error=nil}})) {
+            .alert("処理できませんでした",isPresented:errorPresented) {
                 Button("閉じる") { state.error=nil }
             } message: { Text(state.error ?? "") }
+    }
+
+    private var importPresented: Binding<Bool> {
+        Binding(get: { pendingImport != nil }, set: { shown in
+            if !shown { pendingImport=nil }
+        })
+    }
+
+    private var errorPresented: Binding<Bool> {
+        Binding(get: { state.error != nil }, set: { shown in
+            if !shown { state.error=nil }
+        })
     }
 
     private struct PendingImport {
         let data:ReviewData
         let revision:Int
         let added:Int
+
+        var summary:String {
+            let updated=data.annotations.count-added
+            let deleted=data.deleteIDs?.count ?? 0
+            return "追加 \(added)件、更新 \(updated)件、削除 \(deleted)件。変更はこの端末に自動保存されます。"
+        }
+    }
+
+    private func applyImport(_ plan:PendingImport) {
+        guard plan.revision == document.revision else {
+            state.error="添削内容が変わりました。もう一度読み込んでください。"
+            return
+        }
+        do {
+            try document.apply(plan.data)
+            state.endEditing()
+            state.removal=nil
+        } catch { state.error=error.localizedDescription }
     }
 
     private func finishSession() {
